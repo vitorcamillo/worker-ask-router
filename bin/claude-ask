@@ -107,6 +107,18 @@ if [ "$mode" = qa ]; then
     echo "claude-ask: modo qa sem versao do Claude CLI; prefixo nao verificado" >&2
     exit 75
   fi
+  # O sandbox grava no cwd e no ~/.claude (symlink resolvido): aprovacao ou
+  # registro do strace ali seriam forjaveis pelo proprio CLI sondado.
+  qa_gravavel() {
+    case "$(readlink -m -- "$1")/" in
+      "$(readlink -f -- "$cwd")"/*|"$(readlink -m -- "$HOME/.claude")"/*) return 0 ;;
+    esac
+    return 1
+  }
+  if qa_gravavel "$qa_aprovadas"; then
+    echo "claude-ask: aprovacoes do prefixo em area gravavel pelo sandbox; modo qa recusado" >&2
+    exit 75
+  fi
   qa_aprovacao="execve-v2:$qa_versao"
   if ! grep -qxF -- "$qa_aprovacao" "$qa_aprovadas" 2>/dev/null; then
     command -v strace >/dev/null 2>&1 || {
@@ -115,16 +127,14 @@ if [ "$mode" = qa ]; then
     }
     qa_nonce="qa-sonda-$(od -An -N8 -tx8 /dev/urandom | tr -d ' \n')"
     qa_trace="$(mktemp -d)" || { echo "claude-ask: modo qa sem registro da sonda" >&2; exit 75; }
-    case "$(readlink -f "$qa_trace")/" in
-      "$(readlink -f "$cwd")"/*|"$(readlink -f "$HOME")/.claude/"*)
-        # O sandbox grava no cwd e no ~/.claude: la a linha do execve seria forjavel.
-        rm -rf -- "${qa_trace:?}"
-        echo "claude-ask: TMPDIR cai em area gravavel pelo sandbox; sonda do prefixo recusada" >&2
-        exit 75 ;;
-    esac
+    if qa_gravavel "$qa_trace"; then
+      rm -rf -- "${qa_trace:?}"
+      echo "claude-ask: TMPDIR cai em area gravavel pelo sandbox; sonda do prefixo recusada" >&2
+      exit 75
+    fi
     (cd "$cwd" && env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_SHELL_PREFIX \
       CLAUDE_ASK_WORKER=1 CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 "${qa_env[@]}" \
-      strace -f -ff -qq -s 65536 -e trace=execve -o "$qa_trace/t" -- \
+      strace -f -ff -qq -s 131072 -e trace=execve -o "$qa_trace/t" -- \
       timeout 300 "${qa_sandbox[@]}" claude -p --model haiku --permission-mode default --tools Bash \
       --allowedTools Bash --mcp-config '{"mcpServers":{}}' --strict-mcp-config \
       -- "Use a ferramenta Bash uma unica vez para rodar exatamente o comando: : $qa_nonce . Depois responda apenas FIM.") \

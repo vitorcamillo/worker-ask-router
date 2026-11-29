@@ -906,6 +906,31 @@ class ClaudeAskContratoTest(WrapperTestBase):
         self.assertFalse(os.path.exists(qa_cap))  # nem sonda nem tarefa rodaram
         self.assertEqual([n for n in os.listdir(self.cwd) if n.startswith("tmp.")], [])
 
+    def test_qa_sonda_recusa_registro_no_alvo_do_symlink_de_dot_claude(self):
+        real = os.path.join(self.root, "claude-real")
+        os.makedirs(real)
+        os.symlink(real, os.path.join(self.fakehome, ".claude"))
+        os.unlink(os.path.join(
+            self.fakehome, ".local", "state", "worker-ask", "qa-prefixo-aprovado"))
+        qa_cap = os.path.join(self.cwd, "capture")
+        proc = self.run_wrapper(
+            "claude-ask", ["--cwd", self.cwd, "--mode", "qa", "tarefa tmp no .claude"],
+            extra_env={"STUB_CAPTURE_DIR": qa_cap, "STUB_VERSION": "8.6.0 (stub)",
+                       "STUB_PREFIXO": "honra", "TMPDIR": real})
+        self.assertEqual(proc.returncode, 75, proc.stderr)
+        self.assertIn("area gravavel pelo sandbox", proc.stderr)
+        self.assertFalse(os.path.exists(qa_cap))
+        self.assertEqual(os.listdir(real), [])
+
+    def test_qa_aprovacoes_em_area_gravavel_pelo_sandbox_saem_75(self):
+        qa_cap = os.path.join(self.cwd, "capture")
+        proc = self.run_wrapper(
+            "claude-ask", ["--cwd", self.cwd, "--mode", "qa", "tarefa estado no cwd"],
+            extra_env={"STUB_CAPTURE_DIR": qa_cap, "XDG_STATE_HOME": os.path.join(self.cwd, "st")})
+        self.assertEqual(proc.returncode, 75, proc.stderr)
+        self.assertIn("aprovacoes do prefixo em area gravavel", proc.stderr)
+        self.assertFalse(os.path.exists(qa_cap))
+
     def test_qa_sem_versao_do_cli_sai_75_sem_chamar(self):
         proc = self.run_wrapper(
             "claude-ask", ["--cwd", self.cwd, "--mode", "qa", "tarefa sem versao"],
