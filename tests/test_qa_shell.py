@@ -261,11 +261,11 @@ def test_alvo_sem_servidor_falha_fechado_sem_rodar(qa_shell, tmp_path):
 
 
 @precisa_bwrap
-@pytest.mark.parametrize("ferramenta", ["sed", "readlink"])
+@pytest.mark.parametrize("ferramenta", ["sed", "readlink", "find"])
 def test_sem_ferramenta_da_mascara_falha_fechado(qa_shell, tmp_path, ferramenta):
     fakebin = tmp_path / "bin-parcial"
     fakebin.mkdir()
-    for nome in ("bash", "bwrap", "socat", "tail", "sed", "sort", "readlink"):
+    for nome in ("bash", "bwrap", "socat", "tail", "sed", "sort", "readlink", "find"):
         if nome == ferramenta:
             continue
         caminho = shutil.which(nome)
@@ -274,3 +274,29 @@ def test_sem_ferramenta_da_mascara_falha_fechado(qa_shell, tmp_path, ferramenta)
     proc = _run(qa_shell, "true", tmp_path, PATH=str(fakebin))
     assert proc.returncode == 1, (proc.stdout, proc.stderr)
     assert "qa-shell: %s ausente" % ferramenta in proc.stderr
+
+
+@precisa_rede
+@pytest.mark.parametrize("muda_cwd", [False, True])
+def test_socket_ligado_por_caminho_relativo(qa_shell, tmp_path, muda_cwd):
+    """bind("rel.sock") sai sem / em /proc/net/unix: mascara pelo cwd do dono ou falha fechado."""
+    (tmp_path / "srv").mkdir()
+    codigo = ("import os,socket,sys,time\ns=socket.socket(socket.AF_UNIX); s.bind('rel.sock'); s.listen(4)\n"
+              "os.chdir(sys.argv[1]); print('pronto', flush=True); time.sleep(120)")
+    destino = tmp_path if muda_cwd else tmp_path / "srv"
+    srv = subprocess.Popen(["python3", "-I", "-c", codigo, str(destino)], cwd=str(tmp_path / "srv"),
+                           stdout=subprocess.PIPE, text=True)
+    try:
+        assert srv.stdout.readline().strip() == "pronto"
+        proc = _run(qa_shell, "python3 -I -c 'import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n"
+                    " s.connect(sys.argv[1]); print(\"ABRIU\")\nexcept OSError as e:\n print(\"FECHADO\", e.errno)' "
+                    "'%s'" % (tmp_path / "srv" / "rel.sock"), tmp_path)
+    finally:
+        srv.kill()
+        srv.wait()
+    assert "ABRIU" not in proc.stdout
+    if muda_cwd:  # dono saiu do diretório do bind: caminho não resolve
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert "socket Unix relativo sem caminho resolvido (rel.sock)" in proc.stderr
+    else:
+        assert (proc.returncode, proc.stdout.strip()) == (0, "FECHADO 111"), proc.stderr

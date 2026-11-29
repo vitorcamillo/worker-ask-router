@@ -26,6 +26,9 @@ MUTANTES = {
     "ferramenta_ausente_segue": ("bin/qa-shell",
                                  'não podem ser fechados" >&2\n    exit 1\n  }\ndone',
                                  'não podem ser fechados" >&2\n  }\ndone', SHELL),
+    "relativo_sem_mascara": ("bin/qa-shell", "_crus+=$'\\n'\"$_abs\"", ":", SHELL),
+    "relativo_nao_resolvido_segue": ("bin/qa-shell", 'comando não roda" >&2\n      exit 1',
+                                     'comando não roda" >&2', SHELL),
     "claude_sem_prefixo": ("bin/claude-ask", 'qa_env+=(CLAUDE_CODE_SHELL_PREFIX="$qa_shell")', ":", WRAP),
     "codex_qa_roda": ("bin/codex-ask", 'proxy proibido)" >&2\n  exit 75', 'proxy proibido)" >&2\n  true', WRAP),
 }
