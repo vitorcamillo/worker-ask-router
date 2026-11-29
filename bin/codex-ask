@@ -58,10 +58,9 @@ case "$mode" in
   plan) args=(-m "${model:-gpt-6-luna}" -c "model_reasoning_effort=${effort:-high}" -s read-only) ;;
   review) args=(-m "${REVIEW_SOL_MODEL:-gpt-6.1-sol}" -c "model_reasoning_effort=${REVIEW_EFFORT:-medium}" -s read-only) ;;
   write)  args=(-m "${model:-gpt-6-luna}" -c "model_reasoning_effort=${effort:-high}" -s workspace-write) ;;
-  # qa: cliente do produto (etapa QA do git-revisor): shell e rede, escrita so num
-  # diretorio de artefatos vazio e separado (validado abaixo); o repositorio nunca
-  # e o cwd de escrita.
-  qa)     args=(-m "${model:-gpt-6-luna}" -c "model_reasoning_effort=${effort:-medium}" -s workspace-write -c sandbox_workspace_write.network_access=true) ;;
+  # qa: indisponivel por desenho (bloco abaixo): o Codex executa o shell pelo
+  # /bin/bash absoluto, sem prefixo, e rede fechada exigiria proxy (proibido).
+  qa)     args=() ;;
   *) echo "modo invalido: $mode (review|plan|write|qa)" >&2; exit 1 ;;
 esac
 
@@ -70,6 +69,10 @@ if [ "$mode" = qa ]; then
     echo "codex-ask: modo qa exige --cwd diretorio vazio (artefatos), nao o repositorio" >&2
     exit 1
   fi
+  # Sem prefixo de shell no Codex, rede fechada do QA so com proxy (proibido).
+  # Fail-closed: nunca chamar o CLI no modo qa.
+  echo "codex-ask: modo qa indisponível: rede fechada do QA só existe no claude-ask (Codex sem prefixo de shell; proxy proibido)" >&2
+  exit 75
 fi
 
 # Contrato de resposta, identico nos wrappers zcode-worker/codex-ask/claude-ask:

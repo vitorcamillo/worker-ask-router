@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# qa-shell: executa UM comando do agente QA num namespace de rede proprio
+# (bwrap --unshare-net). Sem REVISOR_QA_ALVOS o comando nao tem rede nenhuma;
+# com alvos, cada "PORTA=/caminho/socket" e publicado so em 127.0.0.1/::1.
+# O trafego do proprio Claude CLI nao passa por aqui: ele usa este script apenas
+# como CLAUDE_CODE_SHELL_PREFIX (cada comando Bash), entao a API segue nativa.
+#
+#   REVISOR_QA_ALVOS="PORTA=/caminho/socket,..."  (opcional)
+#
+# Exit: rc do comando | 2 uso errado | 1 falha de isolamento (nunca rede aberta).
+set -u
+
+if [ "$#" -ne 1 ]; then
+  echo 'qa-shell: uso: qa-shell "<comando>"' >&2
+  exit 2
+fi
+
+command -v bwrap >/dev/null 2>&1 || {
+  echo "qa-shell: bwrap ausente; comando do QA não roda com rede aberta" >&2
+  exit 1
+}
+
+alvos="${REVISOR_QA_ALVOS:-}"
+if [ -n "$alvos" ]; then
+  IFS=, read -r -a _itens <<< "$alvos"
+  for _item in "${_itens[@]}"; do
+    _porta=""
+    _caminho=""
+    if [[ "$_item" =~ ^([0-9]{1,5})=(/.+)$ ]]; then
+      _porta=$((10#${BASH_REMATCH[1]}))
+      _caminho="${BASH_REMATCH[2]}"
+    fi
+    if [ -z "$_porta" ] || [ "$_porta" -lt 1 ] || [ "$_porta" -gt 65535 ] \
+       || [ ! -e "$_caminho" ] || [ ! -S "$_caminho" ]; then
+      echo "qa-shell: REVISOR_QA_ALVOS inválido: $_item" >&2
+      exit 1
+    fi
+  done
+  command -v socat >/dev/null 2>&1 || {
+    echo "qa-shell: socat ausente para os alvos do QA" >&2
+    exit 1
+  }
+fi
+
+# --bind / / (nao --ro-bind): dentro do claude-ask o pai ja e um bwrap com raiz
+# ro, cwd gravavel e /tmp privado; o bind herda essas montagens (ro continua ro).
+# Sem --tmpfs /tmp: o arquivo de cwd que o Claude usa em /tmp precisa ser o mesmo.
+# --unshare-pid: ao fim do comando o namespace inteiro morre (socat e filhos
+# de conexoes abertas nao sobram nem mantem a rede do QA viva).
+exec bwrap --bind / / --dev /dev --proc /proc --unshare-net --unshare-pid --die-with-parent -- \
+  bash -c '
+cmd=$1
+alvos=${2:-}
+pids=()
+limpa() {
+  local p
+  for p in "${pids[@]:-}"; do
+    [ -n "$p" ] && kill "$p" 2>/dev/null
+  done
+  wait 2>/dev/null
+}
+if [ -z "$alvos" ]; then
+  bash -c "$cmd"
+  exit $?
+fi
+IFS=, read -r -a itens <<< "$alvos"
+portas=()
+for item in "${itens[@]}"; do
+  porta=$((10#${item%%=*}))
+  caminho=${item#*=}
+  portas+=("$porta")
+  socat TCP-LISTEN:"$porta",bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:"$caminho" 2>/dev/null &
+  pids+=("$!")
+  # ::1 pode nao existir no namespace novo: falha do socat ipv6 e tolerada.
+  socat TCP6-LISTEN:"$porta",bind="[::1]",fork,reuseaddr,ipv6only=1 UNIX-CONNECT:"$caminho" 2>/dev/null &
+  pids+=("$!")
+done
+for porta in "${portas[@]}"; do
+  aberto=0
+  for _ in {1..40}; do
+    if bash -c "exec 3<>/dev/tcp/127.0.0.1/$porta" 2>/dev/null; then
+      aberto=1
+      break
+    fi
+    sleep 0.05
+  done
+  if [ "$aberto" -eq 0 ]; then
+    echo "qa-shell: alvo $porta não abriu" >&2
+    limpa
+    exit 1
+  fi
+done
+bash -c "$cmd"
+rc=$?
+limpa
+exit "$rc"
+' qa-shell-interno "$1" "${REVISOR_QA_ALVOS:-}"

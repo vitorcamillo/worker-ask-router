@@ -32,6 +32,9 @@ from unittest import mock
 
 WRAPPERS_SRC = os.environ.get("WRAPPERS_SOURCE_DIR", str(Path(__file__).resolve().parents[1] / "bin"))
 WRAPPER_NAMES = ("zcode-worker", "codex-ask", "claude-ask")
+# helpers executaveis copiados ao lado dos wrappers (claude-ask qa resolve
+# qa-shell pelo proprio diretorio)
+WRAPPER_HELPERS = ("qa-shell",)
 STUB_NAMES = ("codex", "claude", "ocx", "zcode-worker", "zcode-cli")
 
 CONTRACT_START = "--- CONTRATO DE RESPOSTA (obrigatorio) ---"
@@ -83,6 +86,7 @@ record = {
     "argv": sys.argv[1:],
     "cwd": os.getcwd(),
     "tmpdir": os.environ.get("TMPDIR"),
+    "shell_prefix": os.environ.get("CLAUDE_CODE_SHELL_PREFIX"),
     "anthropic_env": {k: v for k, v in os.environ.items() if k.startswith("ANTHROPIC_")},
 }
 with open(os.path.join(cap, name + "." + str(index) + ".json"), "w", encoding="utf-8") as fh:
@@ -227,7 +231,7 @@ class WrapperTestBase(unittest.TestCase):
         self.cwd = os.path.join(self.root, "cwd")
         for path in (self.wrappers, self.bindir, self.fakehome, self.rundir, self.capdir, self.cwd):
             os.makedirs(path, exist_ok=True)
-        for name in WRAPPER_NAMES:
+        for name in WRAPPER_NAMES + WRAPPER_HELPERS:
             dst = os.path.join(self.wrappers, name)
             shutil.copyfile(os.path.join(WRAPPERS_SRC, name), dst)
             os.chmod(dst, 0o755)
@@ -488,18 +492,17 @@ class CodexAskContratoTest(WrapperTestBase):
         self.assertEqual(self.flag(argv, "-c"), "model_reasoning_effort=high")
         self.assert_contract_prefixed(argv[-1], task)
 
-    def test_qa_workspace_write_rede_e_contrato(self):
+    def test_qa_indisponivel_exit_75_sem_chamar_cli(self):
+        # Codex executa o shell pelo /bin/bash absoluto (sem prefixo); rede
+        # fechada exigiria proxy, que e proibido. O modo qa falha fechado.
         task = "tarefa qa codex"
         proc = self.run_wrapper(
             "codex-ask", ["--cwd", self.cwd, "--mode", "qa", task])
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        argv = self.captures("codex")[0]["argv"]
-        self.assertEqual(self.flag(argv, "-m"), "gpt-6-luna")
-        self.assertEqual(self.flag(argv, "-c"), "model_reasoning_effort=medium")
-        self.assertEqual(self.flag(argv, "-s"), "workspace-write")
-        self.assertIn("sandbox_workspace_write.network_access=true", argv)
-        self.assertEqual(self.flag(argv, "-C"), self.cwd)
-        self.assert_contract_prefixed(argv[-1], task)
+        self.assertEqual(proc.returncode, 75, proc.stderr)
+        self.assertIn("modo qa indisponível", proc.stderr)
+        self.assertIn("proxy proibido", proc.stderr)
+        self.assertIn("claude-ask", proc.stderr)
+        self.assertEqual(self.captures("codex"), [])
 
     def test_qa_recusa_cwd_nao_vazio_sem_chamar_cli(self):
         # cwd com conteudo simula o repositorio: QA nao pode receber escrita
@@ -766,6 +769,45 @@ class ClaudeAskContratoTest(WrapperTestBase):
         self.assertEqual(self.flag(argv, "--mcp-config"), '{"mcpServers":{}}')
         self.assertIn("--strict-mcp-config", argv)
         self.assert_contract_prefixed(argv[-1], task)
+
+    def test_qa_exporta_qa_shell_executavel_so_no_modo_qa(self):
+        # O Bash do agente QA roda no qa-shell (namespace de rede proprio); a
+        # API do CLI continua nativa (sem proxy/ANTHROPIC_BASE_URL). Plan/write
+        # nao recebem o prefixo.
+        qa_cap = os.path.join(self.cwd, "capture")
+        proc = self.run_wrapper(
+            "claude-ask", ["--cwd", self.cwd, "--mode", "qa", "tarefa qa shell"],
+            extra_env={"STUB_CAPTURE_DIR": qa_cap})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        registro = self.captures_in(qa_cap, "claude")[0]
+        esperado = os.path.join(self.wrappers, "qa-shell")
+        self.assertEqual(registro["shell_prefix"], esperado)
+        self.assertTrue(os.access(esperado, os.X_OK))
+        self.assertEqual(registro["anthropic_env"], {})
+        for args in (["--cwd", self.cwd, "tarefa plan"],
+                     ["--cwd", self.cwd, "--mode", "write", "tarefa write"]):
+            proc = self.run_wrapper("claude-ask", args)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        registros = self.captures("claude")
+        self.assertEqual(len(registros), 2)
+        for registro in registros:
+            self.assertIsNone(registro["shell_prefix"])
+
+    def test_qa_sem_qa_shell_falha_fechado_sem_chamar_cli(self):
+        # claude-ask copiado sem qa-shell ao lado: o modo qa nao pode rodar
+        # com rede aberta, entao falha antes de qualquer chamada ao CLI.
+        sem_qa = os.path.join(self.root, "sem-qa-shell")
+        os.makedirs(sem_qa)
+        dst = os.path.join(sem_qa, "claude-ask")
+        shutil.copyfile(os.path.join(WRAPPERS_SRC, "claude-ask"), dst)
+        os.chmod(dst, 0o755)
+        proc = subprocess.run(
+            [dst, "--cwd", self.cwd, "--mode", "qa", "tarefa sem qa-shell"],
+            env=self.env(), stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=120, text=True, encoding="utf-8", errors="replace")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("exige qa-shell", proc.stderr)
+        self.assertEqual(self.captures("claude"), [])
 
     def test_qa_recusa_cwd_nao_vazio_sem_chamar_cli(self):
         # cwd com conteudo simula o repositorio: Bash irrestrito escreveria

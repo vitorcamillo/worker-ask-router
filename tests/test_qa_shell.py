@@ -1,0 +1,214 @@
+"""Testes do bin/qa-shell: rede fechada dos comandos Bash do agente QA.
+
+Os casos de rede usam bwrap real (skip quando --unshare-net nao funciona nesta
+maquina). Servidores sao locais do proprio teste (TCP no host e HTTP em socket
+Unix); nenhum servico externo ou credencial e usado.
+"""
+import os
+import shutil
+import socket
+import socketserver
+import subprocess
+import threading
+from pathlib import Path
+
+import pytest
+
+RAIZ = Path(__file__).resolve().parents[1]
+ORIGEM_QA_SHELL = RAIZ / "bin" / "qa-shell"
+TEM_BWRAP = shutil.which("bwrap") is not None
+
+
+def _bwrap_isolado():
+    if not TEM_BWRAP or not ORIGEM_QA_SHELL.is_file():
+        return False
+    try:
+        proc = subprocess.run(
+            ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+             "--unshare-net", "--die-with-parent", "--", "true"],
+            capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
+
+
+REDE_ISOLADA = _bwrap_isolado()
+precisa_rede = pytest.mark.skipif(
+    not REDE_ISOLADA, reason="bwrap --unshare-net indisponivel nesta maquina")
+precisa_bwrap = pytest.mark.skipif(
+    not TEM_BWRAP, reason="bwrap ausente nesta maquina")
+
+
+@pytest.fixture(scope="module")
+def qa_shell(tmp_path_factory):
+    if not ORIGEM_QA_SHELL.is_file():
+        pytest.skip("bin/qa-shell ausente")
+    destino = tmp_path_factory.mktemp("qa-shell") / "qa-shell"
+    shutil.copyfile(ORIGEM_QA_SHELL, destino)
+    destino.chmod(0o755)
+    return destino
+
+
+def _env(**extra):
+    base = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": os.environ.get("HOME", "/tmp"),
+        "LANG": "C.UTF-8",
+        "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+    }
+    base.pop("REVISOR_QA_ALVOS", None)
+    base.update(extra)
+    return base
+
+
+def _run(qa_shell, cmd, cwd, **extra):
+    return subprocess.run(
+        [str(qa_shell), cmd], cwd=str(cwd), env=_env(**extra),
+        capture_output=True, text=True, timeout=180,
+        stdin=subprocess.DEVNULL)
+
+
+def _porta_livre():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class _HandlerHTTP(socketserver.StreamRequestHandler):
+    def handle(self):
+        try:
+            self.rfile.readline()
+            while True:
+                linha = self.rfile.readline()
+                if not linha or linha in (b"\r\n", b"\n"):
+                    break
+            corpo = b"alvo-ok\n"
+            self.wfile.write(
+                b"HTTP/1.0 200 OK\r\nContent-Length: %d\r\n\r\n" % len(corpo)
+                + corpo)
+            self.wfile.flush()
+        except OSError:
+            pass
+
+
+class _ServidorUnix(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def test_uso_exige_exatamente_um_argumento(qa_shell, tmp_path):
+    for argv in ([], ["a", "b"]):
+        proc = subprocess.run(
+            [str(qa_shell), *argv], cwd=str(tmp_path), env=_env(),
+            capture_output=True, text=True, timeout=30,
+            stdin=subprocess.DEVNULL)
+        assert proc.returncode == 2, (argv, proc.stdout, proc.stderr)
+        assert 'qa-shell: uso: qa-shell "<comando>"' in proc.stderr
+
+
+def test_sem_bwrap_falha_fechado(qa_shell, tmp_path):
+    fakebin = tmp_path / "bin-sem-bwrap"
+    fakebin.mkdir()
+    bash = shutil.which("bash")
+    assert bash is not None
+    os.symlink(bash, fakebin / "bash")
+    proc = _run(qa_shell, "true", tmp_path, PATH=str(fakebin))
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert ("qa-shell: bwrap ausente; comando do QA não roda com rede aberta"
+            in proc.stderr)
+
+
+@precisa_rede
+def test_sem_alvos_porta_do_host_fica_inalcancavel(qa_shell, tmp_path):
+    servidor = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    servidor.bind(("127.0.0.1", 0))
+    servidor.listen(1)
+    porta = servidor.getsockname()[1]
+    try:
+        proc = _run(
+            qa_shell, "exec 3<>/dev/tcp/127.0.0.1/%d" % porta, tmp_path)
+    finally:
+        servidor.close()
+    assert proc.returncode != 0, (proc.stdout, proc.stderr)
+
+
+@precisa_rede
+def test_alvo_publicado_em_loopback_e_demais_portas_recusadas(qa_shell, tmp_path):
+    sock_path = tmp_path / "alvo.sock"
+    servidor = _ServidorUnix(str(sock_path), _HandlerHTTP)
+    thread = threading.Thread(target=servidor.serve_forever, daemon=True)
+    thread.start()
+    host = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    host.bind(("127.0.0.1", 0))
+    host.listen(1)
+    porta_host = host.getsockname()[1]
+    porta = _porta_livre()
+    while porta == porta_host:
+        porta = _porta_livre()
+    cmd = (
+        "exec 3<>/dev/tcp/127.0.0.1/%d || exit 11\n"
+        "printf 'GET / HTTP/1.0\\r\\n\\r\\n' >&3\n"
+        "resposta=$(cat <&3)\n"
+        "case \"$resposta\" in *alvo-ok*) ;; *) exit 12 ;; esac\n"
+        "if (exec 4<>/dev/tcp/127.0.0.1/%d); then exit 13; fi\n"
+        "exit 0\n" % (porta, porta_host)
+    )
+    try:
+        proc = _run(
+            qa_shell, cmd, tmp_path,
+            REVISOR_QA_ALVOS="%d=%s" % (porta, sock_path))
+    finally:
+        host.close()
+        servidor.shutdown()
+        servidor.server_close()
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
+@precisa_bwrap
+@pytest.mark.parametrize("caso", ["porta_zero", "caminho_relativo", "nao_socket"])
+def test_revisor_qa_alvos_invalido_exit_1(qa_shell, tmp_path, caso):
+    alvo = tmp_path / "alvo.sock"
+    if caso == "porta_zero":
+        item = "0=%s" % alvo
+    elif caso == "caminho_relativo":
+        item = "1234=alvo.sock"
+    else:
+        arquivo = tmp_path / "arquivo.txt"
+        arquivo.write_text("nao e socket\n", encoding="utf-8")
+        item = "1234=%s" % arquivo
+    proc = _run(qa_shell, "true", tmp_path, REVISOR_QA_ALVOS=item)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "qa-shell: REVISOR_QA_ALVOS inválido: %s" % item in proc.stderr
+
+
+@precisa_bwrap
+def test_alvo_sem_socat_falha_fechado(qa_shell, tmp_path):
+    sock_path = tmp_path / "alvo.sock"
+    servidor = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    servidor.bind(str(sock_path))
+    servidor.listen(1)
+    fakebin = tmp_path / "bin-sem-socat"
+    fakebin.mkdir()
+    for nome in ("bash", "bwrap"):
+        caminho = shutil.which(nome)
+        assert caminho is not None, nome
+        os.symlink(caminho, fakebin / nome)
+    porta = _porta_livre()
+    try:
+        proc = _run(
+            qa_shell, "true", tmp_path, PATH=str(fakebin),
+            REVISOR_QA_ALVOS="%d=%s" % (porta, sock_path))
+    finally:
+        servidor.close()
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "qa-shell: socat ausente para os alvos do QA" in proc.stderr
+
+
+@precisa_rede
+def test_rc_e_stdout_do_comando_preservados(qa_shell, tmp_path):
+    proc = _run(
+        qa_shell,
+        "printf 'saida-qa\\n'; printf 'erro-qa\\n' >&2; exit 7", tmp_path)
+    assert proc.returncode == 7, (proc.stdout, proc.stderr)
+    assert "saida-qa" in proc.stdout
+    assert "erro-qa" in proc.stderr

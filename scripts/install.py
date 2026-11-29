@@ -20,7 +20,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 WRAPPERS = ("codex-ask", "claude-ask", "muse-ask", "opencode-ask", "bonsai-ask", "codex-local")
-AUXILIARIES = ("ask_presentation.py", "zcode-cli", "zcode_headless_admit.py", "ask-doctor", "ask-check")
+AUXILIARIES = ("ask_presentation.py", "zcode-cli", "zcode_headless_admit.py", "ask-doctor", "ask-check", "qa-shell")
 BRIDGE_SCRIPTS = (
     ("pontes/ask-claude-bridge/ask-claude-bridge.py", "ask-claude-bridge.py"),
     ("pontes/ask-gpt-bridge/ask-gpt-bridge.py", "ask-gpt-bridge.py"),

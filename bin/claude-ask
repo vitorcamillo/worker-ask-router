@@ -26,6 +26,7 @@ fi
 
 cwd="" mode="plan" prompt="" model="" effort="" com_tools="" only_tools="" mcp_config=""
 qa_sandbox=()
+qa_env=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --cwd) cwd="$2"; shift 2 ;;
@@ -46,7 +47,8 @@ case "$mode" in
   # sem editar nem delegar. --tools restringe as ferramentas disponiveis (so
   # --allowedTools nao restringe) e MCPs sao desligados explicitamente. Como o
   # Bash pre-aprovado escreveria em qualquer caminho, a contencao e de SO:
-  # bwrap com raiz somente leitura e escrita so no cwd de artefatos (abaixo).
+  # bwrap com raiz somente leitura e escrita so no cwd de artefatos (abaixo);
+  # cada comando Bash roda no qa-shell, com namespace de rede proprio.
   qa)    perm=default; com_tools="Bash"; only_tools="Bash"; mcp_config='{"mcpServers":{}}'; sem_tools="Edit Write NotebookEdit Agent" ;;
   *) echo "modo invalido: $mode (plan|write|qa)" >&2; exit 1 ;;
 esac
@@ -61,8 +63,13 @@ if [ "$mode" = qa ]; then
   # so no cwd de artefatos, no estado do proprio Claude (~/.claude, necessario
   # ao CLI) e num /tmp privado (tmpfs). O TMPDIR herdado nunca e remontado:
   # ele pode ser /tmp ou conter o repositorio, e remonta-lo gravavel furaria
-  # a contencao. Rede compartilhada: QA usa curl/navegador.
+  # a contencao. A API do CLI usa o caminho nativo (assinatura, sem proxy);
+  # cada comando Bash roda no qa-shell, em namespace de rede proprio e somente
+  # com os alvos de REVISOR_QA_ALVOS.
   command -v bwrap >/dev/null 2>&1 || { echo "claude-ask: modo qa exige bwrap (bubblewrap) para isolar a escrita do Bash" >&2; exit 1; }
+  qa_shell="$(dirname "$(readlink -f "$0")")/qa-shell"
+  [ -f "$qa_shell" ] && [ -x "$qa_shell" ] || { echo "claude-ask: modo qa exige qa-shell (rede fechada do Bash)" >&2; exit 1; }
+  qa_env+=(CLAUDE_CODE_SHELL_PREFIX="$qa_shell")
   qa_parent="$(dirname "$cwd")"
   qa_tmpdir=/tmp
   if [ "$qa_parent" = /tmp ]; then
@@ -127,8 +134,8 @@ log="$(mktemp)"; err="$(mktemp)"; trap 'rm -f "$log" "$err"' EXIT
 # Garante o caminho nativo (assinatura via app oficial), nunca um proxy.
 # Advisor desligado: worker/revisor headless nunca consulta outro modelo por fora
 # (relê a conversa sem cache; ver § Claude: workers e exceções).
-cd "$cwd" && env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN CLAUDE_ASK_WORKER=1 \
-  CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 \
+cd "$cwd" && env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_SHELL_PREFIX CLAUDE_ASK_WORKER=1 \
+  CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 ${qa_env[@]+"${qa_env[@]}"} \
   timeout 1200 ${qa_sandbox[@]+"${qa_sandbox[@]}"} claude -p ${model:+--model "$model"} ${effort:+--effort "$effort"} --permission-mode "$perm" ${only_tools:+--tools "$only_tools"} ${com_tools:+--allowedTools "$com_tools"} ${sem_tools:+--disallowedTools "$sem_tools"} ${mcp_config:+--mcp-config "$mcp_config" --strict-mcp-config} -- "$prompt" </dev/null >"$log" 2>"$err"
 rc=$?
 if [ $rc -eq 0 ]; then
