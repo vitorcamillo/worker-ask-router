@@ -475,17 +475,17 @@ def test_falha_ao_instalar_filtro_sai_1_sem_rodar(qa_shell, tmp_path):
 
 
 @precisa_rede
-@pytest.mark.parametrize("app", ["node", "git", "chrome", "chrome-no-sandbox"])
-def test_apps_reais_funcionam_sob_o_filtro(qa_shell, tmp_path, app):
+@pytest.mark.parametrize("programa", ["node", "git", "chrome", "chrome-no-sandbox"])
+def test_apps_reais_funcionam_sob_o_filtro(qa_shell, tmp_path, programa):
     """node, git e Chrome headless (com e sem sandbox próprio) sob o filtro."""
     chrome = shutil.which("google-chrome") or shutil.which("chromium")
-    if not (chrome if app.startswith("chrome") else shutil.which(app)):
-        pytest.skip("%s ausente" % app)
+    if not (chrome if programa.startswith("chrome") else shutil.which(programa)):
+        pytest.skip("%s ausente" % programa)
     cmd = {
         "node": "node -e 'require(\"net\").connect(1,\"127.0.0.1\").on(\"error\",e=>console.log(e.code))'",
         "git": "git init -q g && git -C g -c user.email=a@b -c user.name=t commit -q --allow-empty -m x && echo ok",
-    }.get(app) or ("timeout 90 %s --headless=new %s--disable-gpu --dump-dom 'data:text/html,<p>ok</p>' 2>/dev/null"
-                   % (chrome, "--no-sandbox " if app.endswith("no-sandbox") else ""))
+    }.get(programa) or ("timeout 90 %s --headless=new %s--disable-gpu --dump-dom 'data:text/html,<p>ok</p>' 2>/dev/null"
+                   % (chrome, "--no-sandbox " if programa.endswith("no-sandbox") else ""))
     proc = _run(qa_shell, cmd, tmp_path)
-    esperado = {"node": "ECONNREFUSED", "git": "ok"}.get(app, "<p>ok</p>")
+    esperado = {"node": "ECONNREFUSED", "git": "ok"}.get(programa, "<p>ok</p>")
     assert proc.returncode == 0 and esperado in proc.stdout, (proc.stdout, proc.stderr[-500:])
