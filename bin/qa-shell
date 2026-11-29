@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # qa-shell: executa UM comando do agente QA num namespace de rede proprio
-# (bwrap --unshare-net). Sem REVISOR_QA_ALVOS o comando nao tem rede nenhuma;
+# (bwrap --unshare-net) e com os sockets Unix vivos do host mascarados.
+# Sem REVISOR_QA_ALVOS o comando nao tem rede nenhuma;
 # com alvos, cada "PORTA=/caminho/socket" e publicado so em 127.0.0.1/::1.
 # O trafego do proprio Claude CLI nao passa por aqui: ele usa este script apenas
 # como CLAUDE_CODE_SHELL_PREFIX (cada comando Bash), entao a API segue nativa.
@@ -40,6 +41,56 @@ if [ -n "$alvos" ]; then
     echo "qa-shell: socat ausente para os alvos do QA" >&2
     exit 1
   }
+  # backend vivo: socket que existe mas não aceita conexão = alvo fora do ar
+  for _item in "${_itens[@]}"; do
+    _caminho="${_item#*=}"
+    if ! timeout 5 socat -u OPEN:/dev/null UNIX-CONNECT:"$_caminho" 2>/dev/null; then
+      echo "qa-shell: alvo ${_item%%=*} sem servidor em $_caminho" >&2
+      exit 1
+    fi
+  done
+fi
+
+# --unshare-net nao fecha socket Unix por caminho (docker.sock, IPC de
+# agentes etc.). Cada socket nomeado vivo da rede do host (/proc/net/unix)
+# que nao seja alvo autorizado recebe /dev/null por cima.
+permitidos=()
+if [ -n "$alvos" ]; then
+  for _item in "${_itens[@]}"; do
+    permitidos+=("$(readlink -f -- "${_item#*=}")")
+  done
+fi
+for _f in tail sed sort readlink; do
+  command -v "$_f" >/dev/null 2>&1 || {
+    echo "qa-shell: $_f ausente; sockets do host não podem ser fechados" >&2
+    exit 1
+  }
+done
+if [ ! -r /proc/net/unix ]; then
+  echo "qa-shell: /proc/net/unix ilegível; sockets do host não podem ser fechados" >&2
+  exit 1
+fi
+mascaras=()
+# coluna 8 = caminho (pode ter espaço); abstrato (@) e sem nome ficam de fora
+# (o --unshare-net já fecha os abstratos)
+_crus="$(set -o pipefail; tail -n +2 /proc/net/unix \
+  | sed -nE 's#^([^ ]+ +){7}(/.*)$#\2#p' | sort -u)" || {
+  echo "qa-shell: leitura de /proc/net/unix falhou" >&2
+  exit 1
+}
+if [ -n "$_crus" ]; then
+  mapfile -t _lista <<< "$_crus"
+  # readlink -e sai !=0 quando algum caminho sumiu: os que existem saem mesmo assim
+  mapfile -t _reais < <(readlink -e -- "${_lista[@]}" 2>/dev/null | sort -u)
+  for _real in "${_reais[@]}"; do
+    [ -S "$_real" ] || continue
+    _livre=0
+    for _p in "${permitidos[@]:-}"; do
+      [ "$_p" = "$_real" ] && _livre=1
+    done
+    [ "$_livre" -eq 1 ] && continue
+    mascaras+=(--ro-bind /dev/null "$_real")
+  done
 fi
 
 # --bind / / (nao --ro-bind): dentro do claude-ask o pai ja e um bwrap com raiz
@@ -47,7 +98,7 @@ fi
 # Sem --tmpfs /tmp: o arquivo de cwd que o Claude usa em /tmp precisa ser o mesmo.
 # --unshare-pid: ao fim do comando o namespace inteiro morre (socat e filhos
 # de conexoes abertas nao sobram nem mantem a rede do QA viva).
-exec bwrap --bind / / --dev /dev --proc /proc --unshare-net --unshare-pid --die-with-parent -- \
+exec bwrap --bind / / --dev /dev --proc /proc "${mascaras[@]}" --unshare-net --unshare-pid --die-with-parent -- \
   bash -c '
 cmd=$1
 alvos=${2:-}

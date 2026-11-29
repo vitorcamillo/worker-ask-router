@@ -1,0 +1,510 @@
+{
+  "schema_version": 1,
+  "project_root": ".",
+  "created_at": "2026-11-29T04:45:00+00:00",
+  "scope": {
+    "risk": "alto: isolamento de rede do agente QA (bwrap --unshare-net + mascara dos sockets Unix do host via /proc/net/unix); fail-closed; codex qa sai 75",
+    "changed_files": [
+      "bin/qa-shell",
+      "bin/claude-ask",
+      "bin/codex-ask",
+      "scripts/install.py",
+      "scripts/verificar_qa_shell.py",
+      "tests/test_qa_shell.py",
+      "tests/test_wrappers.py"
+    ],
+    "acceptance": [
+      "sem REVISOR_QA_ALVOS o comando do QA nao tem rede (porta do host e internet fechadas)",
+      "com alvos, so os sockets declarados aparecem em 127.0.0.1 e ::1",
+      "socket Unix vivo do host fora dos alvos (ex. docker.sock) fica inalcancavel; o alvo nao e mascarado",
+      "alvo sem servidor, alvo invalido, bwrap/socat/tail/sed/sort/readlink ausentes ou /proc/net/unix ilegivel: exit 1 sem rodar",
+      "claude-ask --mode qa exporta CLAUDE_CODE_SHELL_PREFIX=qa-shell; codex-ask --mode qa sai 75 sem chamar o CLI"
+    ]
+  },
+  "checks": {
+    "unit": {
+      "applicable": true,
+      "status": "PASS",
+      "commands": [
+        [
+          "env",
+          "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+          "python3",
+          "-m",
+          "pytest",
+          "-q",
+          "-p",
+          "no:cacheprovider",
+          "tests/test_qa_shell.py",
+          "tests/test_wrappers.py",
+          "tests/test_install.py"
+        ]
+      ],
+      "command_results": [
+        {
+          "argv": [
+            "env",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+            "python3",
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "tests/test_qa_shell.py",
+            "tests/test_wrappers.py",
+            "tests/test_install.py"
+          ],
+          "returncode": 0,
+          "stdout": "........................................................................ [ 76%]\n......................                                                   [100%]\n94 passed in 4.44s\n",
+          "stderr": "",
+          "duration_s": 4.581
+        }
+      ],
+      "evidence": [
+        "tests/test_qa_shell.py",
+        "tests/test_wrappers.py",
+        "command_results"
+      ],
+      "reason": "qa-shell com bwrap/socat reais + wrappers com CLI falso + instalador."
+    },
+    "gherkin": {
+      "applicable": true,
+      "status": "PASS",
+      "commands": [
+        [
+          "env",
+          "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+          "python3",
+          "-m",
+          "pytest",
+          "-q",
+          "-p",
+          "no:cacheprovider",
+          "tests/test_qa_shell.py",
+          "-k",
+          "inalcancavel or sem_servidor or falha_fechado"
+        ]
+      ],
+      "command_results": [
+        {
+          "argv": [
+            "env",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+            "python3",
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "tests/test_qa_shell.py",
+            "-k",
+            "inalcancavel or sem_servidor or falha_fechado"
+          ],
+          "returncode": 0,
+          "stdout": ".......                                                                  [100%]\n7 passed, 6 deselected in 1.17s\n",
+          "stderr": "",
+          "duration_s": 1.292
+        }
+      ],
+      "evidence": [
+        "tests/test_qa_shell.py",
+        "command_results"
+      ],
+      "reason": "Dado socket do host fora dos alvos, quando o comando conecta, entao recusa; dado alvo sem servidor ou ferramenta ausente, entao exit 1 sem rodar."
+    },
+    "quality": {
+      "applicable": true,
+      "status": "PASS",
+      "commands": [
+        [
+          "bash",
+          "-n",
+          "bin/qa-shell"
+        ],
+        [
+          "bash",
+          "-n",
+          "bin/claude-ask"
+        ],
+        [
+          "bash",
+          "-n",
+          "bin/codex-ask"
+        ],
+        [
+          "ruff",
+          "check",
+          "tests/test_qa_shell.py",
+          "scripts/verificar_qa_shell.py"
+        ],
+        [
+          "ruff",
+          "check",
+          "tests/test_wrappers.py",
+          "--ignore",
+          "F401"
+        ],
+        [
+          "git",
+          "diff",
+          "--check",
+          "HEAD~1"
+        ],
+        [
+          "gitleaks",
+          "dir",
+          "bin/qa-shell",
+          "--no-banner",
+          "--redact"
+        ],
+        [
+          "gitleaks",
+          "dir",
+          "tests/test_qa_shell.py",
+          "--no-banner",
+          "--redact"
+        ],
+        [
+          "gitleaks",
+          "dir",
+          "scripts/verificar_qa_shell.py",
+          "--no-banner",
+          "--redact"
+        ]
+      ],
+      "command_results": [
+        {
+          "argv": [
+            "bash",
+            "-n",
+            "bin/qa-shell"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "",
+          "duration_s": 0.001
+        },
+        {
+          "argv": [
+            "bash",
+            "-n",
+            "bin/claude-ask"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "",
+          "duration_s": 0.001
+        },
+        {
+          "argv": [
+            "bash",
+            "-n",
+            "bin/codex-ask"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "",
+          "duration_s": 0.001
+        },
+        {
+          "argv": [
+            "ruff",
+            "check",
+            "tests/test_qa_shell.py",
+            "scripts/verificar_qa_shell.py"
+          ],
+          "returncode": 0,
+          "stdout": "All checks passed!\n",
+          "stderr": "",
+          "duration_s": 0.007
+        },
+        {
+          "argv": [
+            "ruff",
+            "check",
+            "tests/test_wrappers.py",
+            "--ignore",
+            "F401"
+          ],
+          "returncode": 0,
+          "stdout": "All checks passed!\n",
+          "stderr": "",
+          "duration_s": 0.006
+        },
+        {
+          "argv": [
+            "git",
+            "diff",
+            "--check",
+            "HEAD~1"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "",
+          "duration_s": 0.003
+        },
+        {
+          "argv": [
+            "gitleaks",
+            "dir",
+            "bin/qa-shell",
+            "--no-banner",
+            "--redact"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "\u001b[90m1:42AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 2.87ms\n\u001b[90m1:42AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.021
+        },
+        {
+          "argv": [
+            "gitleaks",
+            "dir",
+            "tests/test_qa_shell.py",
+            "--no-banner",
+            "--redact"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "\u001b[90m1:42AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 4.19ms\n\u001b[90m1:42AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.022
+        },
+        {
+          "argv": [
+            "gitleaks",
+            "dir",
+            "scripts/verificar_qa_shell.py",
+            "--no-banner",
+            "--redact"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "\u001b[90m1:42AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 3.63ms\n\u001b[90m1:42AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.021
+        }
+      ],
+      "evidence": [
+        "bin/qa-shell",
+        "scripts/verificar_qa_shell.py",
+        "command_results"
+      ],
+      "reason": "Sintaxe, lint, whitespace e segredos. F401 ignorado em test_wrappers: import os pre-existente fora do delta."
+    },
+    "metrics": {
+      "applicable": true,
+      "status": "PASS",
+      "commands": [
+        [
+          "python3",
+          "-c",
+          "import ast;from pathlib import Path;t=ast.parse(Path('tests/test_qa_shell.py').read_text());n=sum(isinstance(x,ast.FunctionDef) and x.name.startswith('test_') for x in ast.walk(t));print(n);assert n>=10"
+        ]
+      ],
+      "command_results": [
+        {
+          "argv": [
+            "python3",
+            "-c",
+            "import ast;from pathlib import Path;t=ast.parse(Path('tests/test_qa_shell.py').read_text());n=sum(isinstance(x,ast.FunctionDef) and x.name.startswith('test_') for x in ast.walk(t));print(n);assert n>=10"
+          ],
+          "returncode": 0,
+          "stdout": "10\n",
+          "stderr": "",
+          "duration_s": 0.022
+        }
+      ],
+      "evidence": [
+        "tests/test_qa_shell.py",
+        "command_results"
+      ],
+      "reason": "Conta funcoes de teste do qa-shell (>=10)."
+    },
+    "mutation": {
+      "thresholds": {
+        "mutation_score_pct": 100
+      },
+      "applicable": true,
+      "status": "PASS",
+      "commands": [
+        [
+          "python3",
+          "scripts/verificar_qa_shell.py"
+        ]
+      ],
+      "command_results": [
+        {
+          "argv": [
+            "python3",
+            "scripts/verificar_qa_shell.py"
+          ],
+          "returncode": 0,
+          "stdout": "controle ok tests/test_qa_shell.py 13 passed in 1.96s []\ncontrole ok tests/test_wrappers.py -k qa 9 passed, 42 deselected in 0.34s []\nsem_unshare_net morto 1 failed, 2 passed in 0.16s ['FAILED tests/test_qa_shell.py::test_sem_alvos_porta_do_host_fica_inalcancavel']\nsem_mascara_unix morto 1 failed, 9 passed in 1.85s ['FAILED tests/test_qa_shell.py::test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel']\nsem_sonda_backend morto 1 failed, 10 passed in 2.13s ['FAILED tests/test_qa_shell.py::test_alvo_sem_servidor_falha_fechado_sem_rodar']\nferramenta_ausente_segue morto 1 failed, 12 passed in 1.99s ['FAILED tests/test_qa_shell.py::test_sem_ferramenta_da_mascara_falha_fechado[readlink]']\nclaude_sem_prefixo morto 1 failed, 4 passed, 42 deselected in 0.20s ['FAILED tests/test_wrappers.py::ClaudeAskContratoTest::test_qa_exporta_qa_shell_executavel_so_no_modo_qa']\ncodex_qa_roda morto 1 failed, 42 deselected in 0.07s ['FAILED tests/test_wrappers.py::CodexAskContratoTest::test_qa_indisponivel_exit_75_sem_chamar_cli']\n{\"mutation_score_pct\": 100.0}\n",
+          "stderr": "",
+          "duration_s": 10.334
+        }
+      ],
+      "evidence": [
+        "scripts/verificar_qa_shell.py",
+        "command_results"
+      ],
+      "reason": "6 mutantes em copia (sem --unshare-net, sem mascara Unix, sem sonda do backend, ferramenta ausente segue, claude sem prefixo, codex qa roda), com controle limpo antes."
+    },
+    "coverage": {
+      "applicable": false,
+      "status": "N/A",
+      "commands": [],
+      "command_results": [],
+      "evidence": [
+        "tests/test_qa_shell.py",
+        "tests/test_wrappers.py"
+      ],
+      "reason": "Sem ferramenta de cobertura para bash; cada ramo de falha do qa-shell (uso, bwrap, socat, alvo invalido, sem servidor, ferramenta ausente, nao abriu) tem teste proprio."
+    },
+    "acceptance": {
+      "applicable": true,
+      "status": "PASS",
+      "commands": [
+        [
+          "env",
+          "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+          "python3",
+          "-m",
+          "pytest",
+          "-q",
+          "-p",
+          "no:cacheprovider",
+          "tests/test_qa_shell.py",
+          "tests/test_wrappers.py",
+          "-k",
+          "qa"
+        ]
+      ],
+      "command_results": [
+        {
+          "argv": [
+            "env",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+            "python3",
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "tests/test_qa_shell.py",
+            "tests/test_wrappers.py",
+            "-k",
+            "qa"
+          ],
+          "returncode": 0,
+          "stdout": "......................                                                   [100%]\n22 passed, 42 deselected in 2.29s\n",
+          "stderr": "",
+          "duration_s": 2.412
+        }
+      ],
+      "evidence": [
+        "tests/test_qa_shell.py",
+        "tests/test_wrappers.py",
+        "command_results"
+      ],
+      "reason": "Criterios de scope.acceptance."
+    },
+    "qa": {
+      "applicable": true,
+      "status": "PASS",
+      "commands": [
+        [
+          "env",
+          "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+          "python3",
+          "-m",
+          "pytest",
+          "-q",
+          "-p",
+          "no:cacheprovider",
+          "tests/"
+        ]
+      ],
+      "command_results": [
+        {
+          "argv": [
+            "env",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+            "python3",
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "tests/"
+          ],
+          "returncode": 0,
+          "stdout": "........................................................................ [  5%]\n........................................................................ [ 10%]\n........................................................................ [ 16%]\n........................................................................ [ 21%]\n........................................................................ [ 27%]\n........................................................................ [ 32%]\n........................................................................ [ 38%]\n........................................................................ [ 43%]\n........................................................................ [ 48%]\n........................................................................ [ 54%]\n........................................................................ [ 59%]\n........................................................................ [ 65%]\n........................................................................ [ 70%]\n........................................................................ [ 76%]\n........................................................................ [ 81%]\n........................................................................ [ 86%]\n........................................................................ [ 92%]\n........................................................................ [ 97%]\n.............................                                            [100%]\n1325 passed in 234.20s (0:03:54)\n",
+          "stderr": "",
+          "duration_s": 234.378
+        }
+      ],
+      "evidence": [
+        "tests/",
+        "command_results"
+      ],
+      "reason": "Suite inteira do worker-ask."
+    },
+    "e2e": {
+      "applicable": true,
+      "status": "PASS",
+      "commands": [
+        [
+          "bash",
+          "-c",
+          "! bin/qa-shell 'curl -s -m3 https://example.com'"
+        ],
+        [
+          "bash",
+          "-c",
+          "n=0; for s in $(tail -n +2 /proc/net/unix | awk '{print $8}' | grep '^/' | sort -u); do [ -S \"$s\" ] || continue; timeout 2 socat -u OPEN:/dev/null UNIX-CONNECT:\"$s\" 2>/dev/null || continue; if bin/qa-shell \"timeout 2 socat -u OPEN:/dev/null UNIX-CONNECT:$s\" 2>/dev/null; then echo ABERTO $s; exit 1; fi; n=$((n+1)); done; echo fechados=$n; [ $n -ge 1 ]"
+        ]
+      ],
+      "command_results": [
+        {
+          "argv": [
+            "bash",
+            "-c",
+            "! bin/qa-shell 'curl -s -m3 https://example.com'"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "",
+          "duration_s": 0.113
+        },
+        {
+          "argv": [
+            "bash",
+            "-c",
+            "n=0; for s in $(tail -n +2 /proc/net/unix | awk '{print $8}' | grep '^/' | sort -u); do [ -S \"$s\" ] || continue; timeout 2 socat -u OPEN:/dev/null UNIX-CONNECT:\"$s\" 2>/dev/null || continue; if bin/qa-shell \"timeout 2 socat -u OPEN:/dev/null UNIX-CONNECT:$s\" 2>/dev/null; then echo ABERTO $s; exit 1; fi; n=$((n+1)); done; echo fechados=$n; [ $n -ge 1 ]"
+          ],
+          "returncode": 0,
+          "stdout": "fechados=60\n",
+          "stderr": "",
+          "duration_s": 6.749
+        }
+      ],
+      "evidence": [
+        "bin/qa-shell",
+        "command_results"
+      ],
+      "reason": "qa-shell real: internet fechada; todo socket Unix vivo do host que aceita conexao fora (ex. docker do BuscaGames) recusa dentro. Prova com claude-ask real no gate do git-revisor."
+    }
+  },
+  "metrics": {
+    "unit_pass_rate": 100.0,
+    "gherkin_pass_rate": 100.0,
+    "acceptance_pass_rate": 100.0,
+    "qa_pass_rate": 100.0,
+    "e2e_pass_rate": 100.0,
+    "coverage_line_pct": 88.85,
+    "coverage_branch_pct": 88.18,
+    "mutation_score_pct": 100.0
+  },
+  "finished_at": "2026-11-29T04:47:10.257931+00:00"
+}

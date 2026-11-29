@@ -212,3 +212,65 @@ def test_rc_e_stdout_do_comando_preservados(qa_shell, tmp_path):
     assert proc.returncode == 7, (proc.stdout, proc.stderr)
     assert "saida-qa" in proc.stdout
     assert "erro-qa" in proc.stderr
+
+
+@precisa_rede
+def test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel(qa_shell, tmp_path):
+    """--unshare-net não fecha socket por caminho: o qa-shell mascara os vivos."""
+    alvo = tmp_path / "alvo.sock"
+    outro = tmp_path / "outro servico.sock"
+    servidores = [_ServidorUnix(str(c), _HandlerHTTP) for c in (alvo, outro)]
+    for srv in servidores:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    porta = _porta_livre()
+    conecta = (
+        "python3 -I -c 'import socket,sys\n"
+        "s=socket.socket(socket.AF_UNIX)\n"
+        "try:\n s.connect(sys.argv[1]); print(\"ABRIU\")\n"
+        "except OSError as e:\n print(\"FECHADO\", e.errno)' ")
+    cmd = (conecta + "'%s'; " % outro) + (conecta + "'%s'" % alvo)
+    try:
+        sem_alvo = _run(qa_shell, cmd, tmp_path)
+        com_alvo = _run(qa_shell, cmd, tmp_path,
+                        REVISOR_QA_ALVOS="%d=%s" % (porta, alvo))
+    finally:
+        for srv in servidores:
+            srv.shutdown()
+            srv.server_close()
+    assert sem_alvo.returncode == 0, (sem_alvo.stdout, sem_alvo.stderr)
+    assert sem_alvo.stdout.split("\n")[:2] == ["FECHADO 111", "FECHADO 111"]
+    assert com_alvo.returncode == 0, (com_alvo.stdout, com_alvo.stderr)
+    # outro serviço continua fechado; o alvo autorizado não é mascarado
+    assert com_alvo.stdout.split("\n")[:2] == ["FECHADO 111", "ABRIU"]
+
+
+@precisa_bwrap
+def test_alvo_sem_servidor_falha_fechado_sem_rodar(qa_shell, tmp_path):
+    """Socket que existe mas não aceita conexão não deixa o comando rodar."""
+    sock_path = tmp_path / "parado.sock"
+    morto = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    morto.bind(str(sock_path))
+    morto.close()  # o arquivo fica, sem ninguém escutando
+    marca = tmp_path / "rodou"
+    porta = _porta_livre()
+    proc = _run(qa_shell, "touch '%s'" % marca, tmp_path,
+                REVISOR_QA_ALVOS="%d=%s" % (porta, sock_path))
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "qa-shell: alvo %d sem servidor em %s" % (porta, sock_path) in proc.stderr
+    assert not marca.exists()
+
+
+@precisa_bwrap
+@pytest.mark.parametrize("ferramenta", ["sed", "readlink"])
+def test_sem_ferramenta_da_mascara_falha_fechado(qa_shell, tmp_path, ferramenta):
+    fakebin = tmp_path / "bin-parcial"
+    fakebin.mkdir()
+    for nome in ("bash", "bwrap", "socat", "tail", "sed", "sort", "readlink"):
+        if nome == ferramenta:
+            continue
+        caminho = shutil.which(nome)
+        assert caminho is not None, nome
+        os.symlink(caminho, fakebin / nome)
+    proc = _run(qa_shell, "true", tmp_path, PATH=str(fakebin))
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "qa-shell: %s ausente" % ferramenta in proc.stderr
