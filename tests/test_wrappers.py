@@ -34,7 +34,7 @@ WRAPPERS_SRC = os.environ.get("WRAPPERS_SOURCE_DIR", str(Path(__file__).resolve(
 WRAPPER_NAMES = ("zcode-worker", "codex-ask", "claude-ask")
 # helpers executaveis copiados ao lado dos wrappers (claude-ask qa resolve
 # qa-shell pelo proprio diretorio)
-WRAPPER_HELPERS = ("qa-shell",)
+WRAPPER_HELPERS = ("qa-shell", "qa-unix-sockets.py")
 STUB_NAMES = ("codex", "claude", "ocx", "zcode-worker", "zcode-cli")
 
 CONTRACT_START = "--- CONTRATO DE RESPOSTA (obrigatorio) ---"

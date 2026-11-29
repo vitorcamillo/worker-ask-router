@@ -16,6 +16,7 @@ from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[1]
 SHELL = ["tests/test_qa_shell.py"]
+SOCK = "bin/qa-unix-sockets.py"
 WRAP = ["tests/test_wrappers.py", "-k", "qa"]
 MUTANTES = {
     "sem_unshare_net": ("bin/qa-shell", "--unshare-net --unshare-pid", "--unshare-pid", SHELL),
@@ -26,9 +27,15 @@ MUTANTES = {
     "ferramenta_ausente_segue": ("bin/qa-shell",
                                  'não podem ser fechados" >&2\n    exit 1\n  }\ndone',
                                  'não podem ser fechados" >&2\n  }\ndone', SHELL),
-    "relativo_sem_mascara": ("bin/qa-shell", "_crus+=$'\\n'\"$_abs\"", ":", SHELL),
-    "relativo_nao_resolvido_segue": ("bin/qa-shell", 'comando não roda" >&2\n      exit 1',
-                                     'comando não roda" >&2', SHELL),
+    "relativo_sem_mascara": (SOCK, "        paths.add(os.fsencode(resolved))", "        pass", SHELL),
+    "relativo_nao_resolvido_segue": (SOCK, 'raise RuntimeError("relative socket path cannot be proven")',
+                                     "continue", SHELL),
+    "relativo_sem_identidade": (SOCK, "if _matches(candidate, vfs_inode, vfs_device):", "if True:", SHELL),
+    "arroba_como_abstrato": (SOCK, 'if not name or name[:1] == b"\\0":',
+                             'if not name or name[:1] in (b"\\0", b"@"):', SHELL),
+    "absoluto_sumido_trava": (SOCK, "            except OSError:\n                continue\n            if stat",
+                              "            except OSError:\n                raise\n            if stat", SHELL),
+    "falha_do_helper_segue": ("bin/qa-shell", 'if ! wait "$_diag_pid"; then', "if false; then", SHELL),
     "claude_sem_prefixo": ("bin/claude-ask", 'qa_env+=(CLAUDE_CODE_SHELL_PREFIX="$qa_shell")', ":", WRAP),
     "codex_qa_roda": ("bin/codex-ask", 'proxy proibido)" >&2\n  exit 75', 'proxy proibido)" >&2\n  true', WRAP),
 }

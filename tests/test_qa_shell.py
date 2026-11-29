@@ -16,6 +16,7 @@ import pytest
 
 RAIZ = Path(__file__).resolve().parents[1]
 ORIGEM_QA_SHELL = RAIZ / "bin" / "qa-shell"
+ORIGEM_QA_SOCKETS = RAIZ / "bin" / "qa-unix-sockets.py"
 TEM_BWRAP = shutil.which("bwrap") is not None
 
 
@@ -45,6 +46,7 @@ def qa_shell(tmp_path_factory):
         pytest.skip("bin/qa-shell ausente")
     destino = tmp_path_factory.mktemp("qa-shell") / "qa-shell"
     shutil.copyfile(ORIGEM_QA_SHELL, destino)
+    shutil.copyfile(ORIGEM_QA_SOCKETS, destino.with_name("qa-unix-sockets.py"))
     destino.chmod(0o755)
     return destino
 
@@ -261,11 +263,11 @@ def test_alvo_sem_servidor_falha_fechado_sem_rodar(qa_shell, tmp_path):
 
 
 @precisa_bwrap
-@pytest.mark.parametrize("ferramenta", ["sed", "readlink", "find"])
+@pytest.mark.parametrize("ferramenta", ["readlink", "python3"])
 def test_sem_ferramenta_da_mascara_falha_fechado(qa_shell, tmp_path, ferramenta):
     fakebin = tmp_path / "bin-parcial"
     fakebin.mkdir()
-    for nome in ("bash", "bwrap", "socat", "tail", "sed", "sort", "readlink", "find"):
+    for nome in ("bash", "bwrap", "socat", "readlink", "python3"):
         if nome == ferramenta:
             continue
         caminho = shutil.which(nome)
@@ -274,29 +276,74 @@ def test_sem_ferramenta_da_mascara_falha_fechado(qa_shell, tmp_path, ferramenta)
     proc = _run(qa_shell, "true", tmp_path, PATH=str(fakebin))
     assert proc.returncode == 1, (proc.stdout, proc.stderr)
     assert "qa-shell: %s ausente" % ferramenta in proc.stderr
+    assert "não foi possível identificar" not in proc.stderr  # parou na checagem
 
 
 @precisa_rede
+@pytest.mark.parametrize("nome", ["rel.sock", "@rel.sock"])
 @pytest.mark.parametrize("muda_cwd", [False, True])
-def test_socket_ligado_por_caminho_relativo(qa_shell, tmp_path, muda_cwd):
-    """bind("rel.sock") sai sem / em /proc/net/unix: mascara pelo cwd do dono ou falha fechado."""
+def test_socket_ligado_por_caminho_relativo(qa_shell, tmp_path, muda_cwd, nome):
+    """Caminhos relativos, inclusive iniciados por @, são mascarados ou falham fechados."""
     (tmp_path / "srv").mkdir()
-    codigo = ("import os,socket,sys,time\ns=socket.socket(socket.AF_UNIX); s.bind('rel.sock'); s.listen(4)\n"
+    codigo = ("import os,socket,sys,time\ns=socket.socket(socket.AF_UNIX); s.bind(sys.argv[2]); s.listen(4)\n"
               "os.chdir(sys.argv[1]); print('pronto', flush=True); time.sleep(120)")
     destino = tmp_path if muda_cwd else tmp_path / "srv"
-    srv = subprocess.Popen(["python3", "-I", "-c", codigo, str(destino)], cwd=str(tmp_path / "srv"),
+    srv = subprocess.Popen(["python3", "-I", "-c", codigo, str(destino), nome], cwd=str(tmp_path / "srv"),
                            stdout=subprocess.PIPE, text=True)
     try:
         assert srv.stdout.readline().strip() == "pronto"
         proc = _run(qa_shell, "python3 -I -c 'import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n"
                     " s.connect(sys.argv[1]); print(\"ABRIU\")\nexcept OSError as e:\n print(\"FECHADO\", e.errno)' "
-                    "'%s'" % (tmp_path / "srv" / "rel.sock"), tmp_path)
+                    "'%s'" % (tmp_path / "srv" / nome), tmp_path)
     finally:
         srv.kill()
         srv.wait()
     assert "ABRIU" not in proc.stdout
     if muda_cwd:  # dono saiu do diretório do bind: caminho não resolve
         assert proc.returncode == 1, (proc.stdout, proc.stderr)
-        assert "socket Unix relativo sem caminho resolvido (rel.sock)" in proc.stderr
+        assert "não foi possível identificar os sockets Unix do host" in proc.stderr
     else:
         assert (proc.returncode, proc.stdout.strip()) == (0, "FECHADO 111"), proc.stderr
+
+
+@precisa_rede
+def test_socket_relativo_com_colisao_de_cwd_falha_fechado(qa_shell, tmp_path):
+    """Um socket homônimo no cwd atual não pode substituir o inode ligado antes do chdir."""
+    (tmp_path / "srv").mkdir()
+    codigo = ("import os,socket,sys,time\ns=socket.socket(socket.AF_UNIX); s.bind('rel.sock'); s.listen(4)\n"
+              "os.chdir(sys.argv[1]); print('pronto', flush=True); time.sleep(120)")
+    servidor_antigo = subprocess.Popen(
+        ["python3", "-I", "-c", codigo, str(tmp_path)], cwd=str(tmp_path / "srv"),
+        stdout=subprocess.PIPE, text=True)
+    colisao = None
+    try:
+        assert servidor_antigo.stdout.readline().strip() == "pronto"
+        (tmp_path / "srv" / "rel.sock").unlink()
+        colisao = _ServidorUnix(str(tmp_path / "rel.sock"), _HandlerHTTP)
+        threading.Thread(target=colisao.serve_forever, daemon=True).start()
+        marca = tmp_path / "comando-executado"
+        proc = _run(qa_shell, "touch '%s'" % marca, tmp_path)
+    finally:
+        servidor_antigo.kill()
+        servidor_antigo.wait()
+        if colisao:
+            colisao.shutdown()
+            colisao.server_close()
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert not marca.exists()
+    assert "não foi possível identificar os sockets Unix do host" in proc.stderr
+
+
+@precisa_rede
+def test_socket_absoluto_com_arquivo_apagado_nao_trava(qa_shell, tmp_path):
+    """Socket vivo cujo arquivo sumiu não é alcançável: o comando roda normalmente."""
+    sumido = tmp_path / "sumido.sock"
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        s.bind(str(sumido))
+        s.listen(1)
+        sumido.unlink()
+        proc = _run(qa_shell, "echo rodou", tmp_path)
+    finally:
+        s.close()
+    assert (proc.returncode, proc.stdout.strip()) == (0, "rodou"), proc.stderr

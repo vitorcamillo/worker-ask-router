@@ -60,58 +60,29 @@ if [ -n "$alvos" ]; then
     permitidos+=("$(readlink -f -- "${_item#*=}")")
   done
 fi
-for _f in tail sed sort readlink find; do
+for _f in readlink python3; do
   command -v "$_f" >/dev/null 2>&1 || {
     echo "qa-shell: $_f ausente; sockets do host não podem ser fechados" >&2
     exit 1
   }
 done
-if [ ! -r /proc/net/unix ]; then
-  echo "qa-shell: /proc/net/unix ilegível; sockets do host não podem ser fechados" >&2
-  exit 1
-fi
 mascaras=()
-# coluna 8 = caminho (pode ter espaço); abstrato (@) e sem nome ficam de fora
-# (o --unshare-net já fecha os abstratos)
-_crus="$(set -o pipefail; tail -n +2 /proc/net/unix \
-  | sed -nE 's#^([^ ]+ +){7}(/.*)$#\2#p' | sort -u)" || {
-  echo "qa-shell: leitura de /proc/net/unix falhou" >&2
+# Usa UNIX_DIAG para distinguir nome abstrato (NUL inicial) de caminho literal
+# iniciado por @ e para conferir o inode VFS do caminho, inclusive após chdir.
+mapfile -d '' -t _lista < <(python3 -I "$(dirname -- "$(readlink -f -- "$0")")/qa-unix-sockets.py")
+_diag_pid=$!
+if ! wait "$_diag_pid"; then
+  echo "qa-shell: não foi possível identificar os sockets Unix do host" >&2
   exit 1
-}
-# caminho relativo (bind("x.sock")): resolvido pelo cwd do processo dono do
-# inode; sem dono legivel ou sem socket nesse lugar, falha fechado.
-_rels="$(tail -n +2 /proc/net/unix | sed -nE 's#^([^ ]+ +){6}([0-9]+) +([^/@ ].*)$#\2 \3#p' | sort -u)"
-if [ -n "$_rels" ]; then
-  while read -r _ino _rel; do
-    _abs=""
-    while IFS= read -r _fd; do
-      _pid=${_fd#/proc/}
-      _pid=${_pid%%/*}
-      _abs="$(readlink -e -- "/proc/$_pid/cwd/$_rel" 2>/dev/null)" && [ -S "$_abs" ] && break
-      _abs=""
-    done < <(find /proc -mindepth 3 -maxdepth 3 -path '/proc/[0-9]*/fd/*' \
-               -lname "socket:\[$_ino\]" -print 2>/dev/null)
-    if [ -z "$_abs" ]; then
-      echo "qa-shell: socket Unix relativo sem caminho resolvido ($_rel); comando não roda" >&2
-      exit 1
-    fi
-    _crus+=$'\n'"$_abs"
-  done <<< "$_rels"
 fi
-if [ -n "$_crus" ]; then
-  mapfile -t _lista <<< "$_crus"
-  # readlink -e sai !=0 quando algum caminho sumiu: os que existem saem mesmo assim
-  mapfile -t _reais < <(readlink -e -- "${_lista[@]}" 2>/dev/null | sort -u)
-  for _real in "${_reais[@]}"; do
-    [ -S "$_real" ] || continue
+for _real in "${_lista[@]}"; do
     _livre=0
     for _p in "${permitidos[@]:-}"; do
       [ "$_p" = "$_real" ] && _livre=1
     done
     [ "$_livre" -eq 1 ] && continue
     mascaras+=(--ro-bind /dev/null "$_real")
-  done
-fi
+done
 
 # --bind / / (nao --ro-bind): dentro do claude-ask o pai ja e um bwrap com raiz
 # ro, cwd gravavel e /tmp privado; o bind herda essas montagens (ro continua ro).
