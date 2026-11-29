@@ -96,6 +96,33 @@ if [ "$mode" = qa ]; then
     /*) qa_sandbox+=(--ro-bind "$(dirname "$_qa_claude_bin")" "$(dirname "$_qa_claude_bin")") ;;
   esac
   qa_sandbox+=(--)
+  # Trava do prefixo (fail-closed): a rede do Bash so fecha se o CLI honrar
+  # CLAUDE_CODE_SHELL_PREFIX. Cada versao nova do CLI passa por uma sonda (haiku
+  # roda `true`; o qa-shell grava QA_SHELL_MARCA) antes do primeiro QA dela.
+  qa_versao="$(claude --version 2>/dev/null | head -n 1)"
+  qa_aprovadas="${XDG_STATE_HOME:-$HOME/.local/state}/worker-ask/qa-prefixo-aprovado"
+  if [ -z "$qa_versao" ]; then
+    echo "claude-ask: modo qa sem versao do Claude CLI; prefixo nao verificado" >&2
+    exit 75
+  fi
+  if ! grep -qxF -- "$qa_versao" "$qa_aprovadas" 2>/dev/null; then
+    qa_marca="$cwd/.qa-sonda-prefixo"
+    rm -f -- "$qa_marca"
+    (cd "$cwd" && env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_SHELL_PREFIX \
+      CLAUDE_ASK_WORKER=1 CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 "${qa_env[@]}" QA_SHELL_MARCA="$qa_marca" \
+      timeout 300 "${qa_sandbox[@]}" claude -p --model haiku --permission-mode default --tools Bash \
+      --allowedTools Bash --mcp-config '{"mcpServers":{}}' --strict-mcp-config \
+      -- "Use a ferramenta Bash uma unica vez para rodar exatamente o comando: true. Depois responda apenas FIM.") \
+      </dev/null >/dev/null 2>&1
+    if [ -s "$qa_marca" ]; then
+      rm -f -- "$qa_marca"
+      mkdir -p -- "$(dirname -- "$qa_aprovadas")" && printf '%s\n' "$qa_versao" >> "$qa_aprovadas"
+    else
+      rm -f -- "$qa_marca"
+      echo "claude-ask: o Claude CLI ($qa_versao) nao passou o comando pelo qa-shell (CLAUDE_CODE_SHELL_PREFIX); modo qa recusado" >&2
+      exit 75
+    fi
+  fi
 fi
 
 # Contrato de resposta, identico nos wrappers zcode-worker/codex-ask/claude-ask:
@@ -134,7 +161,7 @@ log="$(mktemp)"; err="$(mktemp)"; trap 'rm -f "$log" "$err"' EXIT
 # Garante o caminho nativo (assinatura via app oficial), nunca um proxy.
 # Advisor desligado: worker/revisor headless nunca consulta outro modelo por fora
 # (relê a conversa sem cache; ver § Claude: workers e exceções).
-cd "$cwd" && env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_SHELL_PREFIX CLAUDE_ASK_WORKER=1 \
+cd "$cwd" && env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_SHELL_PREFIX -u QA_SHELL_MARCA CLAUDE_ASK_WORKER=1 \
   CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 ${qa_env[@]+"${qa_env[@]}"} \
   timeout 1200 ${qa_sandbox[@]+"${qa_sandbox[@]}"} claude -p ${model:+--model "$model"} ${effort:+--effort "$effort"} --permission-mode "$perm" ${only_tools:+--tools "$only_tools"} ${com_tools:+--allowedTools "$com_tools"} ${sem_tools:+--disallowedTools "$sem_tools"} ${mcp_config:+--mcp-config "$mcp_config" --strict-mcp-config} -- "$prompt" </dev/null >"$log" 2>"$err"
 rc=$?

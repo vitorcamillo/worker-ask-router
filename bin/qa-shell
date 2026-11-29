@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # qa-shell: executa UM comando do agente QA num namespace de rede proprio
-# (bwrap --unshare-net) e com os sockets Unix vivos do host mascarados.
+# (bwrap --unshare-net) e com connect() em socket Unix do host negado por seccomp (qa-seccomp).
 # Sem REVISOR_QA_ALVOS o comando nao tem rede nenhuma;
 # com alvos, cada "PORTA=/caminho/socket" e publicado so em 127.0.0.1/::1.
 # O trafego do proprio Claude CLI nao passa por aqui: ele usa este script apenas
@@ -15,6 +15,12 @@ if [ "$#" -ne 1 ]; then
   echo 'qa-shell: uso: qa-shell "<comando>"' >&2
   exit 2
 fi
+
+# Sonda do claude-ask --mode qa: prova que o CLI passou o comando por aqui.
+if [ -n "${QA_SHELL_MARCA:-}" ]; then
+  printf 'ok\n' >> "$QA_SHELL_MARCA" 2>/dev/null || true
+fi
+unset QA_SHELL_MARCA
 
 command -v bwrap >/dev/null 2>&1 || {
   echo "qa-shell: bwrap ausente; comando do QA não roda com rede aberta" >&2
@@ -52,8 +58,10 @@ if [ -n "$alvos" ]; then
 fi
 
 # --unshare-net nao fecha socket Unix por caminho (docker.sock, IPC de
-# agentes etc.). Cada socket nomeado vivo da rede do host (/proc/net/unix)
-# que nao seja alvo autorizado recebe /dev/null por cima.
+# agentes etc.): o comando roda sob qa-seccomp, que so deixa connect() AF_UNIX
+# em nome abstrato ou em socket criado dentro deste namespace de rede (socket do
+# host, mesmo criado, renomeado ou com hardlink depois, da EACCES). Nada e
+# montado por cima de caminho do host.
 permitidos=()
 if [ -n "$alvos" ]; then
   for _item in "${_itens[@]}"; do
@@ -62,22 +70,17 @@ if [ -n "$alvos" ]; then
 fi
 for _f in readlink python3; do
   command -v "$_f" >/dev/null 2>&1 || {
-    echo "qa-shell: $_f ausente; sockets do host não podem ser fechados" >&2
+    echo "qa-shell: $_f ausente; connect() a socket Unix do host não pode ser filtrado" >&2
     exit 1
   }
 done
-mascaras=()
-# Usa UNIX_DIAG para distinguir nome abstrato (NUL inicial) de caminho literal
-# iniciado por @ e para conferir o inode VFS do caminho, inclusive após chdir.
-mapfile -d '' -t _lista < <(python3 -I "$(dirname -- "$(readlink -f -- "$0")")/qa-unix-sockets.py")
-_diag_pid=$!
-if ! wait "$_diag_pid"; then
-  echo "qa-shell: não foi possível identificar os sockets Unix do host" >&2
+qa_seccomp="$(dirname -- "$(readlink -f -- "$0")")/qa-seccomp"
+if [ ! -f "$qa_seccomp" ]; then
+  echo "qa-shell: qa-seccomp ausente; comando não roda" >&2
   exit 1
 fi
-# /run (docker.sock, /run/user/*: dbus, IPC de agentes) vira tmpfs vazio: socket
-# criado ou renomeado ali depois da coleta também fica fora. Alvo sob /run volta
-# por bind; fora de /run vale a máscara dos sockets vivos.
+# /run (docker.sock, /run/user/*: dbus, IPC de agentes) vira tmpfs vazio como
+# defesa extra (nem os nomes do host aparecem). Alvo sob /run volta por bind.
 isolar_run=()
 if [ -d /run ] && [ ! -L /run ]; then
   isolar_run=(--tmpfs /run)
@@ -85,25 +88,17 @@ if [ -d /run ] && [ ! -L /run ]; then
     case "$_p" in /run/*) isolar_run+=(--bind "$_p" "$_p") ;; esac
   done
 fi
-for _real in "${_lista[@]}"; do
-    [ "${#isolar_run[@]}" -gt 0 ] && case "$_real" in /run/*) continue ;; esac
-    _livre=0
-    for _p in "${permitidos[@]:-}"; do
-      [ "$_p" = "$_real" ] && _livre=1
-    done
-    [ "$_livre" -eq 1 ] && continue
-    mascaras+=(--ro-bind /dev/null "$_real")
-done
 
 # --bind / / (nao --ro-bind): dentro do claude-ask o pai ja e um bwrap com raiz
 # ro, cwd gravavel e /tmp privado; o bind herda essas montagens (ro continua ro).
 # Sem --tmpfs /tmp: o arquivo de cwd que o Claude usa em /tmp precisa ser o mesmo.
 # --unshare-pid: ao fim do comando o namespace inteiro morre (socat e filhos
 # de conexoes abertas nao sobram nem mantem a rede do QA viva).
-exec bwrap --bind / / --dev /dev --proc /proc "${isolar_run[@]}" "${mascaras[@]}" --unshare-net --unshare-pid --die-with-parent -- \
+exec bwrap --bind / / --dev /dev --proc /proc "${isolar_run[@]}" --unshare-net --unshare-pid --die-with-parent -- \
   bash -c '
 cmd=$1
 alvos=${2:-}
+filtro=$3
 pids=()
 limpa() {
   local p
@@ -113,7 +108,7 @@ limpa() {
   wait 2>/dev/null
 }
 if [ -z "$alvos" ]; then
-  bash -c "$cmd"
+  python3 -I "$filtro" bash -c "$cmd"
   exit $?
 fi
 IFS=, read -r -a itens <<< "$alvos"
@@ -143,8 +138,8 @@ for porta in "${portas[@]}"; do
     exit 1
   fi
 done
-bash -c "$cmd"
+python3 -I "$filtro" bash -c "$cmd"
 rc=$?
 limpa
 exit "$rc"
-' qa-shell-interno "$1" "${REVISOR_QA_ALVOS:-}"
+' qa-shell-interno "$1" "${REVISOR_QA_ALVOS:-}" "$qa_seccomp"

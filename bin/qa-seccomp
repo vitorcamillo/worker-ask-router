@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""qa-seccomp: roda um comando sob seccomp; todo connect() passa pelo supervisor.
+
+Uso: qa-seccomp COMANDO [ARGS...]   (só x86_64; fora disso sai 1 sem rodar)
+
+O filho instala o filtro (no_new_privs) e executa o comando; o pai supervisiona.
+Cada connect() vira notificação e o supervisor conecta no lugar do comando,
+sobre o mesmo socket (pidfd_getfd), nunca com CONTINUE (o fd poderia ser
+trocado entre a checagem e a execução). AF_UNIX só conecta em nome abstrato
+(isolado por namespace de rede) ou em socket por caminho vivo neste namespace
+de rede (sock_diag + inode VFS fixado por O_PATH): socket do host, inclusive
+criado, renomeado ou ligado por hardlink depois do início, dá EACCES.
+Negados sempre: AF_UNIX DGRAM, famílias fora de UNIX/INET/INET6/NETLINK,
+ptrace, process_vm_*, pidfd_getfd, io_uring, filtro novo com NEW_LISTENER,
+ABI x32 e arquitetura estrangeira.
+"""
+import ctypes
+import errno
+import os
+import select
+import signal
+import socket
+import stat
+import struct
+import sys
+import threading
+
+AUDIT_ARCH_X86_64 = 0xC000003E
+RET_ALLOW, RET_NOTIF = 0x7FFF0000, 0x7FC00000
+LD_ABS, JEQ, JGE, JSET, AND_K, RET = 0x20, 0x15, 0x35, 0x45, 0x54, 0x06
+NR_SOCKET, NR_CONNECT, NR_SOCKETPAIR, NR_SECCOMP = 41, 42, 53, 317
+NEGADOS = (101, 310, 311, 438, 425, 426, 427)  # ptrace, process_vm_*, pidfd_getfd, io_uring_*
+NOTIF_RECV, NOTIF_SEND, NOTIF_ID_VALID = 0xC0502100, 0xC0182101, 0x40082102
+ARG0, ARG1 = 16, 24
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+
+
+def _i(code, k=0, jt=0, jf=0):
+    return struct.pack("HBBI", code, jt, jf, k)
+
+
+def _erro(e):
+    return _i(RET, 0x00050000 | e)
+
+
+def _se_nr(nr, bloco):
+    """Executa o bloco (que termina em RET) só quando o syscall é nr."""
+    return [_i(JEQ, nr, 0, len(bloco))] + bloco
+
+
+def _tipo_unix():
+    """ARG1 (type) STREAM ou SEQPACKET segue; o resto dá EACCES."""
+    return [_i(LD_ABS, ARG1), _i(AND_K, 0xF),
+            _i(JEQ, socket.SOCK_STREAM, 2, 0), _i(JEQ, socket.SOCK_SEQPACKET, 1, 0),
+            _erro(errno.EACCES), _i(RET, RET_ALLOW)]
+
+
+def filtro():
+    p = [_i(LD_ABS, 4), _i(JEQ, AUDIT_ARCH_X86_64, 1, 0), _erro(errno.EPERM),
+         _i(LD_ABS, 0), _i(JGE, 0x40000000, 0, 1), _erro(errno.EPERM)]
+    for nr in NEGADOS:
+        p += _se_nr(nr, [_erro(errno.EPERM)])
+    p += _se_nr(NR_CONNECT, [_i(RET, RET_NOTIF)])
+    # filtro aninhado com listener receberia a notificação antes do supervisor
+    p += _se_nr(NR_SECCOMP, [_i(LD_ABS, ARG1), _i(JSET, 8, 0, 1), _erro(errno.EPERM),
+                             _i(RET, RET_ALLOW)])
+    livres = (socket.AF_INET, socket.AF_INET6, socket.AF_NETLINK)
+    # posições: LD, 3 JEQ livres, JEQ UNIX, ERRO, 6 de _tipo_unix (último = ALLOW, índice 11)
+    p += _se_nr(NR_SOCKET, [_i(LD_ABS, ARG0)]
+                + [_i(JEQ, f, 9 - n, 0) for n, f in enumerate(livres)]
+                + [_i(JEQ, socket.AF_UNIX, 1, 0), _erro(errno.EACCES)] + _tipo_unix())
+    p += _se_nr(NR_SOCKETPAIR, [_i(LD_ABS, ARG0), _i(JEQ, socket.AF_UNIX, 1, 0),
+                                _erro(errno.EACCES)] + _tipo_unix())
+    p += [_i(RET, RET_ALLOW)]
+    return b"".join(p)
+
+
+class Fprog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+
+
+def instalar():
+    prog = filtro()
+    buf = ctypes.create_string_buffer(prog, len(prog))
+    fp = Fprog(len(prog) // 8, ctypes.cast(buf, ctypes.c_void_p))
+    if libc.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS
+        raise OSError(ctypes.get_errno(), "no_new_privs")
+    fd = libc.syscall(NR_SECCOMP, 1, 8, ctypes.byref(fp))  # SET_MODE_FILTER, NEW_LISTENER
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), "seccomp")
+    return fd
+
+
+def _socks_do_netns():
+    """(ino, dev) VFS dos sockets por caminho vivos neste namespace de rede."""
+    nl = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 4)
+    vivos = set()
+    try:
+        req = struct.pack("=BBHIII2I", socket.AF_UNIX, 0, 0, 0xFFFFFFFF, 0, 2,
+                          0xFFFFFFFF, 0xFFFFFFFF)
+        nl.send(struct.pack("=IHHII", 16 + len(req), 20, 0x301, 1, 0) + req)
+        while True:
+            dados = nl.recv(1 << 20)
+            if not dados:
+                raise OSError(errno.EIO, "netlink")
+            off = 0
+            while off + 16 <= len(dados):
+                tam, tipo = struct.unpack_from("=IH", dados, off)
+                if tam < 16:
+                    raise OSError(errno.EIO, "netlink")
+                corpo = dados[off + 16:off + tam]
+                off += (tam + 3) & ~3
+                if tipo == 3:
+                    return vivos
+                if tipo == 2:
+                    raise OSError(errno.EIO, "unix_diag")
+                pos = 16
+                while pos + 4 <= len(corpo):
+                    alen, atipo = struct.unpack_from("=HH", corpo, pos)
+                    if alen < 4:
+                        break
+                    if atipo & 0x3FFF == 1 and alen >= 12:  # UNIX_DIAG_VFS
+                        vivos.add(struct.unpack_from("=II", corpo, pos + 4))
+                    pos += (alen + 3) & ~3
+    finally:
+        nl.close()
+
+
+def _dev(d):
+    return ((os.major(d) << 20) | os.minor(d)) & 0xFFFFFFFF
+
+
+def _responder(lfd, nid, erro=0):
+    resp = struct.pack("=QqiI", nid, 0, -erro if erro else 0, 0)
+    libc.ioctl(lfd, NOTIF_SEND, ctypes.create_string_buffer(resp, len(resp)))
+
+
+def _valido(lfd, nid):
+    return libc.ioctl(lfd, NOTIF_ID_VALID, ctypes.byref(ctypes.c_uint64(nid))) == 0
+
+
+def _connect_cru(fd, endereco):
+    buf = ctypes.create_string_buffer(endereco, max(len(endereco), 1))
+    if libc.connect(fd, buf, len(endereco)) != 0:
+        return ctypes.get_errno() or errno.ECONNREFUSED
+    return 0
+
+
+def _destino_unix(pid, nome):
+    """(endereço que o supervisor conecta, fd O_PATH) ou (errno, fd)."""
+    if nome[:1] == b"\0":
+        return nome, -1
+    nome = nome.split(b"\0", 1)[0]
+    if not nome:
+        return errno.EINVAL, -1
+    for de, para in ((b"/proc/self/", b"/proc/%d/" % pid),
+                     (b"/proc/thread-self/", b"/proc/%d/task/%d/" % (pid, pid))):
+        if nome.startswith(de):
+            nome = para + nome[len(de):]
+    base = b"" if nome.startswith(b"/") else b"/proc/%d/cwd/" % pid
+    try:
+        opath = os.open(base + nome, os.O_PATH | os.O_CLOEXEC)
+    except OSError as e:
+        return e.errno, -1
+    st = os.fstat(opath)
+    if not stat.S_ISSOCK(st.st_mode):
+        return errno.ECONNREFUSED, opath
+    if (st.st_ino & 0xFFFFFFFF, _dev(st.st_dev)) not in _socks_do_netns():
+        return errno.EACCES, opath
+    return b"/proc/self/fd/%d" % opath, opath
+
+
+def _tratar(lfd, nid, pid, fd, addr, alen):
+    tfd = pidfd = opath = -1
+    erro = errno.EACCES
+    try:
+        if alen > 128:
+            erro = errno.EINVAL
+            return
+        with open("/proc/%d/status" % pid) as f:  # a notificação traz o tid; pidfd_open quer o líder
+            tgid = int(next(ln for ln in f if ln.startswith("Tgid:")).split()[1])
+        pidfd = libc.syscall(434, tgid, 0)  # pidfd_open
+        if pidfd < 0 or not _valido(lfd, nid):
+            erro = errno.ESRCH
+            return
+        tfd = libc.syscall(438, pidfd, fd, 0)  # pidfd_getfd
+        if tfd < 0:
+            erro = errno.EBADF
+            return
+        try:
+            with open("/proc/%d/mem" % pid, "rb", buffering=0) as mem:
+                mem.seek(addr)
+                bruto = mem.read(alen) if alen else b""
+        except (OSError, OverflowError, ValueError):
+            bruto = None
+        if bruto is None or len(bruto) != alen or not _valido(lfd, nid):
+            erro = errno.EFAULT
+            return
+        try:
+            s = socket.socket(fileno=os.dup(tfd))
+        except OSError:
+            erro = errno.ENOTSOCK
+            return
+        familia = s.family
+        s.close()
+        if familia != socket.AF_UNIX:
+            erro = _connect_cru(tfd, bruto)
+            return
+        if alen <= 2 or struct.unpack_from("=H", bruto)[0] != socket.AF_UNIX:
+            erro = errno.EINVAL
+            return
+        destino, opath = _destino_unix(pid, bruto[2:])
+        if isinstance(destino, int):
+            erro = destino
+            return
+        erro = _connect_cru(tfd, struct.pack("=H", socket.AF_UNIX) + destino)
+    except Exception:
+        erro = errno.EACCES
+    finally:
+        _responder(lfd, nid, erro)
+        for f in (tfd, pidfd, opath):
+            if f >= 0:
+                os.close(f)
+
+
+def supervisionar(lfd, filho):
+    sonda = select.poll()
+    sonda.register(lfd, select.POLLIN)
+    while True:
+        eventos = dict(sonda.poll(500)).get(lfd, 0)
+        if eventos & select.POLLIN:  # sem POLLIN o RECV bloquearia (POLLHUP: ninguém usa o filtro)
+            buf = ctypes.create_string_buffer(80)
+            if libc.ioctl(lfd, NOTIF_RECV, buf) == 0:
+                nid, pid, _fl, _nr, _arch, _ip, a0, a1, a2 = struct.unpack_from("=QIIiIQQQQ", buf)
+                threading.Thread(target=_tratar, args=(lfd, nid, pid, a0 & 0xFFFFFFFF, a1,
+                                                       a2 & 0xFFFFFFFF), daemon=True).start()
+        fim, status = os.waitpid(filho, 0 if eventos & ~select.POLLIN else os.WNOHANG)
+        if fim:
+            if os.WIFSIGNALED(status):
+                return 128 + os.WTERMSIG(status)
+            return os.WEXITSTATUS(status)
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.stderr.write("qa-seccomp: uso: qa-seccomp COMANDO [ARGS...]\n")
+        return 2
+    if os.uname().machine != "x86_64":
+        sys.stderr.write("qa-seccomp: arquitetura sem filtro; comando não roda\n")
+        return 1
+    pai, filho_s = socket.socketpair()
+    pid = os.fork()
+    if pid == 0:
+        pai.close()
+        try:
+            libc.prctl(1, signal.SIGKILL, 0, 0, 0)  # PR_SET_PDEATHSIG
+            lfd = instalar()
+            socket.send_fds(filho_s, [b"L"], [lfd])
+            os.close(lfd)
+            if filho_s.recv(1) != b"K":
+                os._exit(1)
+            filho_s.close()
+            os.execvp(sys.argv[1], sys.argv[1:])
+        except Exception as e:
+            sys.stderr.write("qa-seccomp: %s\n" % e)
+        os._exit(127)
+    filho_s.close()
+    libc.prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE 0: o comando não mexe na memória do supervisor
+    try:
+        _, fds, _, _ = socket.recv_fds(pai, 1, 1)
+    except OSError:
+        fds = []
+    if not fds:
+        os.waitpid(pid, 0)
+        sys.stderr.write("qa-seccomp: filtro não instalado; comando não roda\n")
+        return 1
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, lambda n, _f: os.kill(pid, n))
+    pai.send(b"K")
+    pai.close()
+    return supervisionar(fds[0], pid)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

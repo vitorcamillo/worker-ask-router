@@ -16,7 +16,7 @@ import pytest
 
 RAIZ = Path(__file__).resolve().parents[1]
 ORIGEM_QA_SHELL = RAIZ / "bin" / "qa-shell"
-ORIGEM_QA_SOCKETS = RAIZ / "bin" / "qa-unix-sockets.py"
+ORIGEM_QA_SECCOMP = RAIZ / "bin" / "qa-seccomp"
 TEM_BWRAP = shutil.which("bwrap") is not None
 
 
@@ -46,7 +46,8 @@ def qa_shell(tmp_path_factory):
         pytest.skip("bin/qa-shell ausente")
     destino = tmp_path_factory.mktemp("qa-shell") / "qa-shell"
     shutil.copyfile(ORIGEM_QA_SHELL, destino)
-    shutil.copyfile(ORIGEM_QA_SOCKETS, destino.with_name("qa-unix-sockets.py"))
+    shutil.copyfile(ORIGEM_QA_SECCOMP, destino.with_name("qa-seccomp"))
+    destino.with_name("qa-seccomp").chmod(0o755)
     destino.chmod(0o755)
     return destino
 
@@ -114,7 +115,7 @@ def test_sem_bwrap_falha_fechado(qa_shell, tmp_path):
     bash = shutil.which("bash")
     assert bash is not None
     os.symlink(bash, fakebin / "bash")
-    proc = _run(qa_shell, "true", tmp_path, PATH=str(fakebin))
+    proc = _run(qa_shell, "touch '%s'" % (tmp_path / "rodou"), tmp_path, PATH=str(fakebin))
     assert proc.returncode == 1, (proc.stdout, proc.stderr)
     assert ("qa-shell: bwrap ausente; comando do QA não roda com rede aberta"
             in proc.stderr)
@@ -226,7 +227,7 @@ def test_rc_e_stdout_do_comando_preservados(qa_shell, tmp_path):
 
 @precisa_rede
 def test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel(qa_shell, tmp_path):
-    """--unshare-net não fecha socket por caminho: o qa-shell mascara os vivos."""
+    """socket do host por caminho dá EACCES (seccomp)."""
     alvo = tmp_path / "alvo.sock"
     outro = tmp_path / "outro servico.sock"
     servidores = [_ServidorUnix(str(c), _HandlerHTTP) for c in (alvo, outro)]
@@ -248,10 +249,9 @@ def test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel(qa_shell, tmp_path
             srv.shutdown()
             srv.server_close()
     assert sem_alvo.returncode == 0, (sem_alvo.stdout, sem_alvo.stderr)
-    assert sem_alvo.stdout.split("\n")[:2] == ["FECHADO 111", "FECHADO 111"]
+    assert sem_alvo.stdout.split("\n")[:2] == ["FECHADO 13", "FECHADO 13"]
     assert com_alvo.returncode == 0, (com_alvo.stdout, com_alvo.stderr)
-    # outro serviço continua fechado; o alvo autorizado não é mascarado
-    assert com_alvo.stdout.split("\n")[:2] == ["FECHADO 111", "ABRIU"]
+    assert com_alvo.stdout.split("\n")[:2] == ["FECHADO 13", "FECHADO 13"]
 
 
 @precisa_bwrap
@@ -272,7 +272,7 @@ def test_alvo_sem_servidor_falha_fechado_sem_rodar(qa_shell, tmp_path):
 
 @precisa_bwrap
 @pytest.mark.parametrize("ferramenta", ["readlink", "python3"])
-def test_sem_ferramenta_da_mascara_falha_fechado(qa_shell, tmp_path, ferramenta):
+def test_sem_ferramenta_do_filtro_falha_fechado(qa_shell, tmp_path, ferramenta):
     fakebin = tmp_path / "bin-parcial"
     fakebin.mkdir()
     for nome in ("bash", "bwrap", "socat", "readlink", "python3"):
@@ -281,17 +281,18 @@ def test_sem_ferramenta_da_mascara_falha_fechado(qa_shell, tmp_path, ferramenta)
         caminho = shutil.which(nome)
         assert caminho is not None, nome
         os.symlink(caminho, fakebin / nome)
-    proc = _run(qa_shell, "true", tmp_path, PATH=str(fakebin))
+    proc = _run(qa_shell, "touch '%s'" % (tmp_path / "rodou"), tmp_path, PATH=str(fakebin))
     assert proc.returncode == 1, (proc.stdout, proc.stderr)
     assert "qa-shell: %s ausente" % ferramenta in proc.stderr
-    assert "não foi possível identificar" not in proc.stderr  # parou na checagem
+    assert proc.stderr.count("qa-shell:") == 1
+    assert not (tmp_path / "rodou").exists()
 
 
 @precisa_rede
 @pytest.mark.parametrize("nome", ["rel.sock", "@rel.sock"])
 @pytest.mark.parametrize("muda_cwd", [False, True])
 def test_socket_ligado_por_caminho_relativo(qa_shell, tmp_path, muda_cwd, nome):
-    """Caminhos relativos, inclusive iniciados por @, são mascarados ou falham fechados."""
+    """relativo, inclusive iniciado por @, fica fechado"""
     (tmp_path / "srv").mkdir()
     codigo = ("import os,socket,sys,time\ns=socket.socket(socket.AF_UNIX); s.bind(sys.argv[2]); s.listen(4)\n"
               "os.chdir(sys.argv[1]); print('pronto', flush=True); time.sleep(120)")
@@ -306,16 +307,11 @@ def test_socket_ligado_por_caminho_relativo(qa_shell, tmp_path, muda_cwd, nome):
     finally:
         srv.kill()
         srv.wait()
-    assert "ABRIU" not in proc.stdout
-    if muda_cwd:  # dono saiu do diretório do bind: caminho não resolve
-        assert proc.returncode == 1, (proc.stdout, proc.stderr)
-        assert "não foi possível identificar os sockets Unix do host" in proc.stderr
-    else:
-        assert (proc.returncode, proc.stdout.strip()) == (0, "FECHADO 111"), proc.stderr
+    assert (proc.returncode, proc.stdout.strip()) == (0, "FECHADO 13"), proc.stderr
 
 
 @precisa_rede
-def test_socket_relativo_com_colisao_de_cwd_falha_fechado(qa_shell, tmp_path):
+def test_socket_relativo_com_colisao_de_cwd_fica_fechado(qa_shell, tmp_path):
     """Um socket homônimo no cwd atual não pode substituir o inode ligado antes do chdir."""
     (tmp_path / "srv").mkdir()
     codigo = ("import os,socket,sys,time\ns=socket.socket(socket.AF_UNIX); s.bind('rel.sock'); s.listen(4)\n"
@@ -330,16 +326,18 @@ def test_socket_relativo_com_colisao_de_cwd_falha_fechado(qa_shell, tmp_path):
         colisao = _ServidorUnix(str(tmp_path / "rel.sock"), _HandlerHTTP)
         threading.Thread(target=colisao.serve_forever, daemon=True).start()
         marca = tmp_path / "comando-executado"
-        proc = _run(qa_shell, "touch '%s'" % marca, tmp_path)
+        cmd = ("python3 -I -c 'import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n"
+               " s.connect(sys.argv[1]); print(\"ABRIU\")\nexcept OSError as e:\n print(\"FECHADO\", e.errno)' ")
+        proc = _run(qa_shell, cmd + "'%s'; touch '%s'" % (tmp_path / "rel.sock", marca), tmp_path)
     finally:
         servidor_antigo.kill()
         servidor_antigo.wait()
         if colisao:
             colisao.shutdown()
             colisao.server_close()
-    assert proc.returncode == 1, (proc.stdout, proc.stderr)
-    assert not marca.exists()
-    assert "não foi possível identificar os sockets Unix do host" in proc.stderr
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert proc.stdout.startswith("FECHADO 13")
+    assert marca.exists()
 
 
 @precisa_rede
@@ -373,7 +371,7 @@ def test_socket_em_run_criado_ou_renomeado_depois_fica_fechado(qa_shell, tmp_pat
             s.bind(str(d / "antes.sock"))
             s.listen(1)
         cmd =("sleep 1; python3 -I -c 'import socket\ntry:\n socket.socket(socket.AF_UNIX).connect"
-               "(\"%s\"); print(\"ABRIU\")\nexcept OSError: print(\"FECHADO\")'" % (d / "final.sock"))
+               "(\"%s\"); print(\"ABRIU\")\nexcept OSError: print(\"FECHADO\")\nimport os; print(os.path.exists(\"%s\"))'" % (d / "final.sock", d))
         proc = subprocess.Popen([str(qa_shell), cmd], env=_env(), stdout=subprocess.PIPE, text=True)
         time.sleep(0.4)
         if renomeado:
@@ -385,4 +383,72 @@ def test_socket_em_run_criado_ou_renomeado_depois_fica_fechado(qa_shell, tmp_pat
     finally:
         s.close()
         shutil.rmtree(d, ignore_errors=True)
-    assert (proc.returncode, saida.strip()) == (0, "FECHADO")
+    assert (proc.returncode, saida.strip()) == (0, "FECHADO\nFalse")
+
+
+@precisa_rede
+@pytest.mark.parametrize("modo", ["criado", "renomeado", "hardlink"])
+def test_socket_do_host_criado_renomeado_ou_hardlink_depois_fica_fechado(qa_shell, tmp_path, modo):
+    import time
+    antes, final = tmp_path / "antes.sock", tmp_path / "final.sock"
+    servidor = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    if modo != "criado":
+        servidor.bind(str(antes))
+        servidor.listen(1)
+    cmd = ("sleep 1; python3 -I -c 'import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n"
+           " s.connect(sys.argv[1]); print(\"ABRIU\")\nexcept OSError as e:\n print(\"FECHADO\", e.errno)' ") + "'%s'" % final
+    proc = subprocess.Popen([str(qa_shell), cmd], cwd=str(tmp_path), env=_env(),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        time.sleep(0.4)
+        if modo == "criado":
+            servidor.bind(str(final))
+            servidor.listen(1)
+        elif modo == "renomeado":
+            os.rename(antes, final)
+        else:
+            os.link(antes, final)
+        saida, erro = proc.communicate(timeout=60)
+    finally:
+        servidor.close()
+    assert (proc.returncode, saida.strip()) == (0, "FECHADO 13"), erro
+
+
+@precisa_rede
+def test_socket_criado_no_proprio_sandbox_conecta(qa_shell, tmp_path):
+    cmd = r'''python3 -I -c 'import os,socket,tempfile,threading
+D=tempfile.mkdtemp(); p=os.path.join(D,"s"); a="\0qa-teste-%d" % os.getpid()
+ss=[socket.socket(socket.AF_UNIX) for _ in range(2)]
+for s, nome in zip(ss, (p, a)):
+ s.bind(nome); s.listen(8)
+def check(path):
+ x=socket.socket(socket.AF_UNIX); x.connect(path); x.close(); print("ok", flush=True)
+check(p)
+os.chdir(D); check("s")
+check(a)
+t=threading.Thread(target=check, args=(p,)); t.start(); t.join()
+a,b=socket.socketpair(); a.close(); b.close(); print("ok")' '''
+    proc = _run(qa_shell, cmd, tmp_path)
+    assert (proc.returncode, proc.stdout.strip().splitlines()) == (0, ["ok"] * 5), proc.stderr
+
+
+@precisa_rede
+def test_escapes_do_filtro_negados(qa_shell, tmp_path):
+    cmd = r'''python3 -I -c 'import ctypes,errno,os,socket,struct
+for fn in (lambda: socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM), lambda: socket.socketpair(socket.AF_UNIX,socket.SOCK_DGRAM), lambda: socket.socket(40,socket.SOCK_STREAM)):
+ try: fn(); print("ABRIU")
+ except OSError as e: print(e.errno)
+l=ctypes.CDLL(None,use_errno=True); ctypes.set_errno(0); print(l.ptrace(0,0,0,0),ctypes.get_errno())
+for nr,args in ((425,(1,ctypes.create_string_buffer(120))), (317,(1,8,0)), (0x40000000+39,())):
+ ctypes.set_errno(0); r=l.syscall(nr,*args); print(ctypes.get_errno() if r < 0 else r)
+try: open("/proc/%d/mem"%os.getppid(),"rb"); print("ABRIU")
+except PermissionError: print("NEGADO")' '''
+    proc = _run(qa_shell, cmd, tmp_path)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert proc.stdout.strip().splitlines() == ["13", "13", "13", "-1 1", "1", "1", "1", "NEGADO"]
+
+
+def test_qa_shell_nao_monta_nada_sobre_caminho_do_host():
+    conteudo = ORIGEM_QA_SHELL.read_text(encoding="utf-8")
+    assert "--ro-bind /dev/null" not in conteudo
+    assert "qa-unix-sockets" not in conteudo

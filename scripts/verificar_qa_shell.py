@@ -16,30 +16,36 @@ from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[1]
 SHELL = ["tests/test_qa_shell.py"]
-SOCK = "bin/qa-unix-sockets.py"
+SECC = "bin/qa-seccomp"
 WRAP = ["tests/test_wrappers.py", "-k", "qa"]
 MUTANTES = {
     "sem_unshare_net": ("bin/qa-shell", "--unshare-net --unshare-pid", "--unshare-pid", SHELL),
-    "sem_mascara_unix": ("bin/qa-shell", 'mascaras+=(--ro-bind /dev/null "$_real")', ":", SHELL),
     "sem_sonda_backend": ("bin/qa-shell",
                           'if ! timeout 5 socat -u OPEN:/dev/null UNIX-CONNECT:"$_caminho" 2>/dev/null; then',
                           "if false; then", SHELL),
     "ferramenta_ausente_segue": ("bin/qa-shell",
-                                 'não podem ser fechados" >&2\n    exit 1\n  }\ndone',
-                                 'não podem ser fechados" >&2\n  }\ndone', SHELL),
-    "relativo_sem_mascara": (SOCK, "        paths.add(os.fsencode(resolved))", "        pass", SHELL),
-    "relativo_nao_resolvido_segue": (SOCK, 'raise RuntimeError("relative socket path cannot be proven")',
-                                     "continue", SHELL),
-    "relativo_sem_identidade": (SOCK, "if _matches(candidate, vfs_inode, vfs_device):", "if True:", SHELL),
-    "arroba_como_abstrato": (SOCK, 'if not name or name[:1] == b"\\0":',
-                             'if not name or name[:1] in (b"\\0", b"@"):', SHELL),
-    "absoluto_sumido_trava": (SOCK, "            except OSError:\n                continue\n            if stat",
-                              "            except OSError:\n                raise\n            if stat", SHELL),
+                                 'não pode ser filtrado" >&2\n    exit 1\n  }\ndone',
+                                 'não pode ser filtrado" >&2\n  }\ndone', SHELL),
     "run_sem_tmpfs": ("bin/qa-shell", "  isolar_run=(--tmpfs /run)\n", "  isolar_run=(--die-with-parent)\n", SHELL),
     "alvo_run_sem_bind": ("bin/qa-shell", 'isolar_run+=(--bind "$_p" "$_p")', ":", SHELL),
-    "falha_do_helper_segue": ("bin/qa-shell", 'if ! wait "$_diag_pid"; then', "if false; then", SHELL),
     "claude_sem_prefixo": ("bin/claude-ask", 'qa_env+=(CLAUDE_CODE_SHELL_PREFIX="$qa_shell")', ":", WRAP),
-    "codex_qa_roda": ("bin/codex-ask", 'proxy proibido)" >&2\n  exit 75', 'proxy proibido)" >&2\n  true', WRAP),
+    "prefixo_sem_sonda": ("bin/claude-ask", 'if ! grep -qxF -- "$qa_versao" "$qa_aprovadas" 2>/dev/null; then',
+                          "if false; then", WRAP),
+    "sonda_sem_marca": ("bin/claude-ask", 'if [ -s "$qa_marca" ]; then', "if true; then", WRAP),
+    "marca_vaza_para_tarefa": ("bin/claude-ask", "-u CLAUDE_CODE_SHELL_PREFIX -u QA_SHELL_MARCA",
+                               "-u CLAUDE_CODE_SHELL_PREFIX", WRAP),
+    "qa_shell_sem_marca": ("bin/qa-shell", "printf 'ok\\n' >> \"$QA_SHELL_MARCA\"", "true", WRAP),
+    "codex_qa_roda":("bin/codex-ask", 'proxy proibido)" >&2\n  exit 75', 'proxy proibido)" >&2\n  true', WRAP),
+    "sem_filtro_sem_alvos": ("bin/qa-shell", '  python3 -I "$filtro" bash -c "$cmd"\n  exit $?', '  bash -c "$cmd"\n  exit $?', SHELL),
+    "sem_filtro_com_alvos": ("bin/qa-shell", 'python3 -I "$filtro" bash -c "$cmd"\nrc=$?', 'bash -c "$cmd"\nrc=$?', SHELL),
+    "connect_sem_supervisor": (SECC, '_se_nr(NR_CONNECT, [_i(RET, RET_NOTIF)])', '_se_nr(NR_CONNECT, [_i(RET, RET_ALLOW)])', SHELL),
+    "sem_checagem_netns": (SECC, 'not in _socks_do_netns():', 'in set():', SHELL),
+    "dgram_liberado": (SECC, '_erro(errno.EACCES), _i(RET, RET_ALLOW)]', '_i(RET, RET_ALLOW), _i(RET, RET_ALLOW)]', SHELL),
+    "ptrace_liberado": (SECC, 'NEGADOS = (101, ', 'NEGADOS = (', SHELL),
+    "listener_aninhado": (SECC, '_i(JSET, 8, 0, 1)', '_i(JSET, 0, 0, 1)', SHELL),
+    "x32_liberado": (SECC, '_i(JGE, 0x40000000, 0, 1)', '_i(JGE, 0xFFFFFFFF, 0, 1)', SHELL),
+    "relativo_no_cwd_errado": (SECC, 'else b"/proc/%d/cwd/" % pid', 'else b""', SHELL),
+    "thread_sem_tgid": (SECC, 'pidfd = libc.syscall(434, tgid, 0)', 'pidfd = libc.syscall(434, pid, 0)', SHELL),
 }
 IGNORAR = shutil.ignore_patterns(".git", ".planning", "out-*", "__pycache__", "node_modules", ".pytest_cache")
 

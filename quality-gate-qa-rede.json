@@ -1,28 +1,27 @@
 {
   "schema_version": 1,
   "project_root": ".",
-  "created_at": "2026-11-29T04:45:00+00:00",
+  "created_at": "2026-11-29T12:00:00+00:00",
   "scope": {
-    "risk": "alto: isolamento de rede do agente QA (bwrap --unshare-net + mascara dos sockets Unix do host via NETLINK_SOCK_DIAG com identidade VFS; /run vira tmpfs com so os alvos religados); fail-closed; codex qa sai 75",
+    "risk": "alto: isolamento do agente QA (bwrap --unshare-net + supervisor seccomp que faz todo connect e so libera socket Unix do netns do sandbox; nada montado sobre o host; sonda do prefixo por versao do CLI, fail-closed 75)",
     "changed_files": [
       "bin/claude-ask",
-      "bin/codex-ask",
       "bin/qa-shell",
-      "bin/qa-unix-sockets.py",
+      "bin/qa-seccomp",
       "scripts/install.py",
       "scripts/verificar_qa_shell.py",
       "tests/test_qa_shell.py",
       "tests/test_wrappers.py"
     ],
     "acceptance": [
-      "sem REVISOR_QA_ALVOS o comando do QA nao tem rede (porta do host e internet fechadas)",
-      "com alvos, so os sockets declarados aparecem em 127.0.0.1 e ::1",
-      "socket Unix vivo do host fora dos alvos (ex. docker.sock), inclusive ligado por caminho relativo e por nome iniciado por @, fica inalcancavel; o alvo nao e mascarado",
-      "/run vira tmpfs: socket criado ou renomeado ali depois da coleta fica inalcancavel; alvo sob /run continua publicado; Chrome headless abre a guarda",
-      "socket relativo cujo dono mudou de diretorio, ou com homonimo no cwd novo (inode VFS diferente): exit 1 sem rodar",
-      "socket absoluto com arquivo apagado e socket aceito sem arquivo nao travam o comando",
-      "alvo sem servidor, alvo invalido, bwrap/socat/readlink/python3 ausentes ou sock_diag indisponivel: exit 1 sem rodar",
-      "claude-ask --mode qa exporta CLAUDE_CODE_SHELL_PREFIX=qa-shell; codex-ask --mode qa sai 75 sem chamar o CLI"
+      "Dentro do qa-shell, com ou sem alvos, conectar a socket Unix do host da EACCES: absoluto, relativo, iniciado por @, via /proc/self/fd, hardlink, criado ou renomeado depois, em /run ou fora",
+      "Socket criado no proprio sandbox conecta: absoluto, relativo apos chdir, abstrato e de outra thread; socketpair funciona",
+      "Negados: AF_UNIX datagrama, VSOCK, ptrace, io_uring, filtro seccomp aninhado com listener, ABI x32 e memoria do supervisor",
+      "qa-shell nao monta nada sobre caminho do host; qa-unix-sockets.py removido",
+      "Ferramenta ausente ou filtro que nao instala: exit 1 sem rodar o comando",
+      "Chrome headless (com e sem sandbox proprio), curl, node e git funcionam sob o filtro, inclusive num QA real",
+      "Versao nova do Claude CLI passa por sonda (haiku roda true); so aprova se o comando passou pelo qa-shell, senao exit 75 sem rodar a tarefa",
+      "Versao ja aprovada nao repete a sonda; sem versao sai 75; a marca da sonda nao chega a tarefa"
     ]
   },
   "checks": {
@@ -60,9 +59,9 @@
             "tests/test_install.py"
           ],
           "returncode": 0,
-          "stdout": "........................................................................ [ 69%]\n...............................                                          [100%]\n103 passed in 8.03s\n",
+          "stdout": "........................................................................ [ 63%]\n.........................................                                [100%]\n113 passed in 14.41s\n",
           "stderr": "",
-          "duration_s": 8.159
+          "duration_s": 16.06
         }
       ],
       "evidence": [
@@ -87,7 +86,7 @@
           "no:cacheprovider",
           "tests/test_qa_shell.py",
           "-k",
-          "inalcancavel or sem_servidor or falha_fechado or relativo or apagado or run"
+          "inalcancavel or fechado or proprio_sandbox or escapes or nao_monta or sem_servidor"
         ]
       ],
       "command_results": [
@@ -103,19 +102,19 @@
             "no:cacheprovider",
             "tests/test_qa_shell.py",
             "-k",
-            "inalcancavel or sem_servidor or falha_fechado or relativo or apagado or run"
+            "inalcancavel or fechado or proprio_sandbox or escapes or nao_monta or sem_servidor"
           ],
           "returncode": 0,
-          "stdout": "................                                                         [100%]\n16 passed, 6 deselected in 4.17s\n",
+          "stdout": "................                                                         [100%]\n16 passed, 12 deselected in 7.28s\n",
           "stderr": "",
-          "duration_s": 4.295
+          "duration_s": 7.559
         }
       ],
       "evidence": [
         "tests/test_qa_shell.py",
         "command_results"
       ],
-      "reason": "Dado socket do host fora dos alvos, quando o comando conecta, entao recusa; dado alvo sem servidor ou ferramenta ausente, entao exit 1 sem rodar."
+      "reason": "Dado socket do host (mesmo criado/renomeado/hardlink depois), quando o comando conecta, entao EACCES; dado socket do sandbox, entao conecta; dado escape (dgram, ptrace, x32...), entao negado."
     },
     "quality": {
       "applicable": true,
@@ -178,19 +177,49 @@
         ],
         [
           "python3",
-          "-m",
-          "py_compile",
-          "bin/qa-unix-sockets.py"
+          "-c",
+          "import ast;ast.parse(open('bin/qa-seccomp').read())"
         ],
         [
-          "ruff",
-          "check",
-          "bin/qa-unix-sockets.py"
+          "bash",
+          "-c",
+          "ruff check --stdin-filename qa_seccomp.py - < bin/qa-seccomp"
         ],
         [
           "gitleaks",
           "dir",
-          "bin/qa-unix-sockets.py",
+          "bin/qa-seccomp",
+          "--no-banner",
+          "--redact"
+        ],
+        [
+          "gitleaks",
+          "dir",
+          "bin/claude-ask",
+          "--no-banner",
+          "--redact"
+        ],
+        [
+          "python3",
+          "-c",
+          "import ast;ast.parse(open('bin/qa-seccomp').read())"
+        ],
+        [
+          "bash",
+          "-c",
+          "ruff check --stdin-filename qa_seccomp.py - < bin/qa-seccomp"
+        ],
+        [
+          "gitleaks",
+          "dir",
+          "bin/qa-seccomp",
+          "--no-banner",
+          "--redact"
+        ],
+        [
+          "gitleaks",
+          "dir",
+          "bin/claude-ask",
           "--no-banner",
           "--redact"
         ]
@@ -205,7 +234,7 @@
           "returncode": 0,
           "stdout": "",
           "stderr": "",
-          "duration_s": 0.001
+          "duration_s": 0.007
         },
         {
           "argv": [
@@ -216,7 +245,7 @@
           "returncode": 0,
           "stdout": "",
           "stderr": "",
-          "duration_s": 0.001
+          "duration_s": 0.004
         },
         {
           "argv": [
@@ -227,7 +256,7 @@
           "returncode": 0,
           "stdout": "",
           "stderr": "",
-          "duration_s": 0.002
+          "duration_s": 0.005
         },
         {
           "argv": [
@@ -239,7 +268,7 @@
           "returncode": 0,
           "stdout": "All checks passed!\n",
           "stderr": "",
-          "duration_s": 0.008
+          "duration_s": 0.033
         },
         {
           "argv": [
@@ -252,7 +281,7 @@
           "returncode": 0,
           "stdout": "All checks passed!\n",
           "stderr": "",
-          "duration_s": 0.008
+          "duration_s": 0.022
         },
         {
           "argv": [
@@ -264,7 +293,7 @@
           "returncode": 0,
           "stdout": "",
           "stderr": "",
-          "duration_s": 0.028
+          "duration_s": 0.055
         },
         {
           "argv": [
@@ -276,8 +305,8 @@
           ],
           "returncode": 0,
           "stdout": "",
-          "stderr": "\u001b[90m3:02AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 3.41ms\n\u001b[90m3:02AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
-          "duration_s": 0.022
+          "stderr": "\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 10.1ms\n\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.061
         },
         {
           "argv": [
@@ -289,8 +318,8 @@
           ],
           "returncode": 0,
           "stdout": "",
-          "stderr": "\u001b[90m3:02AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 8.44ms\n\u001b[90m3:02AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
-          "duration_s": 0.026
+          "stderr": "\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 20.5ms\n\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.077
         },
         {
           "argv": [
@@ -302,44 +331,104 @@
           ],
           "returncode": 0,
           "stdout": "",
-          "stderr": "\u001b[90m3:02AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 3.77ms\n\u001b[90m3:02AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
-          "duration_s": 0.022
+          "stderr": "\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 15.1ms\n\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.046
         },
         {
           "argv": [
             "python3",
-            "-m",
-            "py_compile",
-            "bin/qa-unix-sockets.py"
+            "-c",
+            "import ast;ast.parse(open('bin/qa-seccomp').read())"
           ],
           "returncode": 0,
           "stdout": "",
           "stderr": "",
-          "duration_s": 0.025
+          "duration_s": 0.051
         },
         {
           "argv": [
-            "ruff",
-            "check",
-            "bin/qa-unix-sockets.py"
+            "bash",
+            "-c",
+            "ruff check --stdin-filename qa_seccomp.py - < bin/qa-seccomp"
           ],
           "returncode": 0,
           "stdout": "All checks passed!\n",
           "stderr": "",
-          "duration_s": 0.008
+          "duration_s": 0.013
         },
         {
           "argv": [
             "gitleaks",
             "dir",
-            "bin/qa-unix-sockets.py",
+            "bin/qa-seccomp",
             "--no-banner",
             "--redact"
           ],
           "returncode": 0,
           "stdout": "",
-          "stderr": "\u001b[90m3:02AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 1.94ms\n\u001b[90m3:02AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
-          "duration_s": 0.022
+          "stderr": "\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 4.96ms\n\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.044
+        },
+        {
+          "argv": [
+            "gitleaks",
+            "dir",
+            "bin/claude-ask",
+            "--no-banner",
+            "--redact"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 24.3ms\n\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.084
+        },
+        {
+          "argv": [
+            "python3",
+            "-c",
+            "import ast;ast.parse(open('bin/qa-seccomp').read())"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "",
+          "duration_s": 0.043
+        },
+        {
+          "argv": [
+            "bash",
+            "-c",
+            "ruff check --stdin-filename qa_seccomp.py - < bin/qa-seccomp"
+          ],
+          "returncode": 0,
+          "stdout": "All checks passed!\n",
+          "stderr": "",
+          "duration_s": 0.01
+        },
+        {
+          "argv": [
+            "gitleaks",
+            "dir",
+            "bin/qa-seccomp",
+            "--no-banner",
+            "--redact"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 5.69ms\n\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.06
+        },
+        {
+          "argv": [
+            "gitleaks",
+            "dir",
+            "bin/claude-ask",
+            "--no-banner",
+            "--redact"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 12.6ms\n\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.058
         }
       ],
       "evidence": [
@@ -367,9 +456,9 @@
             "import ast;from pathlib import Path;t=ast.parse(Path('tests/test_qa_shell.py').read_text());n=sum(isinstance(x,ast.FunctionDef) and x.name.startswith('test_') for x in ast.walk(t));print(n);assert n>=14"
           ],
           "returncode": 0,
-          "stdout": "14\n",
+          "stdout": "18\n",
           "stderr": "",
-          "duration_s": 0.024
+          "duration_s": 0.044
         }
       ],
       "evidence": [
@@ -397,16 +486,16 @@
             "scripts/verificar_qa_shell.py"
           ],
           "returncode": 0,
-          "stdout": "ncavel']\nsem_mascara_unix morto 1 failed, 10 passed in 2.53s ['FAILED tests/test_qa_shell.py::test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel']\nsem_sonda_backend morto 1 failed, 11 passed in 2.49s ['FAILED tests/test_qa_shell.py::test_alvo_sem_servidor_falha_fechado_sem_rodar']\nferramenta_ausente_segue morto 1 failed, 12 passed in 2.42s ['FAILED tests/test_qa_shell.py::test_sem_ferramenta_da_mascara_falha_fechado[readlink]']\nrelativo_sem_mascara morto 1 failed, 14 passed in 2.52s ['FAILED tests/test_qa_shell.py::test_socket_ligado_por_caminho_relativo[False-rel.sock]']\nrelativo_nao_resolvido_segue morto 1 failed, 16 passed in 2.72s ['FAILED tests/test_qa_shell.py::test_socket_ligado_por_caminho_relativo[True-rel.sock]']\nrelativo_sem_identidade morto 1 failed, 18 passed in 3.29s ['FAILED tests/test_qa_shell.py::test_socket_relativo_com_colisao_de_cwd_falha_fechado']\narroba_como_abstrato morto 1 failed, 15 passed in 2.59s ['FAILED tests/test_qa_shell.py::test_socket_ligado_por_caminho_relativo[False-@rel.sock]']\nabsoluto_sumido_trava morto 1 failed, 3 passed in 0.57s ['FAILED tests/test_qa_shell.py::test_alvo_publicado_em_loopback_e_demais_portas_recusadas[False]']\nrun_sem_tmpfs morto 1 failed, 20 passed in 4.39s ['FAILED tests/test_qa_shell.py::test_socket_em_run_criado_ou_renomeado_depois_fica_fechado[False]']\nalvo_run_sem_bind morto 1 failed, 4 passed in 1.22s ['FAILED tests/test_qa_shell.py::test_alvo_publicado_em_loopback_e_demais_portas_recusadas[True]']\nfalha_do_helper_segue morto 1 failed, 16 passed in 2.70s ['FAILED tests/test_qa_shell.py::test_socket_ligado_por_caminho_relativo[True-rel.sock]']\nclaude_sem_prefixo morto 1 failed, 4 passed, 42 deselected in 0.20s ['FAILED tests/test_wrappers.py::ClaudeAskContratoTest::test_qa_exporta_qa_shell_executavel_so_no_modo_qa']\ncodex_qa_roda morto 1 failed, 42 deselected in 0.07s ['FAILED tests/test_wrappers.py::CodexAskContratoTest::test_qa_indisponivel_exit_75_sem_chamar_cli']\n{\"mutation_score_pct\": 100.0}\n",
+          "stdout": "ected in 1.15s ['FAILED tests/test_wrappers.py::ClaudeAskContratoTest::test_qa_versao_que_ignora_prefixo_sai_75_sem_rodar_tarefa']\nmarca_vaza_para_tarefa morto 1 failed, 5 passed, 42 deselected in 0.72s ['FAILED tests/test_wrappers.py::ClaudeAskContratoTest::test_qa_marca_nao_vaza_para_a_tarefa']\nqa_shell_sem_marca morto 1 failed, 10 passed, 42 deselected in 0.82s ['FAILED tests/test_wrappers.py::ClaudeAskContratoTest::test_qa_sonda_versao_nova_que_honra_prefixo_aprova_e_roda']\ncodex_qa_roda morto 1 failed, 42 deselected in 0.13s ['FAILED tests/test_wrappers.py::CodexAskContratoTest::test_qa_indisponivel_exit_75_sem_chamar_cli']\nsem_filtro_sem_alvos morto 1 failed, 10 passed in 2.52s ['FAILED tests/test_qa_shell.py::test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel']\nsem_filtro_com_alvos morto 1 failed, 10 passed in 2.69s ['FAILED tests/test_qa_shell.py::test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel']\nconnect_sem_supervisor morto 1 failed, 10 passed in 2.72s ['FAILED tests/test_qa_shell.py::test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel']\nsem_checagem_netns morto 1 failed, 10 passed in 2.62s ['FAILED tests/test_qa_shell.py::test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel']\ndgram_liberado morto 1 failed, 26 passed in 9.00s ['FAILED tests/test_qa_shell.py::test_escapes_do_filtro_negados']\nptrace_liberado morto 1 failed, 26 passed in 9.09s ['FAILED tests/test_qa_shell.py::test_escapes_do_filtro_negados']\nlistener_aninhado morto 1 failed, 26 passed in 8.95s ['FAILED tests/test_qa_shell.py::test_escapes_do_filtro_negados']\nx32_liberado morto 1 failed, 26 passed in 8.91s ['FAILED tests/test_qa_shell.py::test_escapes_do_filtro_negados']\nrelativo_no_cwd_errado morto 1 failed, 25 passed in 8.98s ['FAILED tests/test_qa_shell.py::test_socket_criado_no_proprio_sandbox_conecta']\nthread_sem_tgid morto 1 failed, 25 passed in 8.71s ['FAILED tests/test_qa_shell.py::test_socket_criado_no_proprio_sandbox_conecta']\n{\"mutation_score_pct\": 100.0}\n",
           "stderr": "",
-          "duration_s": 35.752
+          "duration_s": 97.72
         }
       ],
       "evidence": [
         "scripts/verificar_qa_shell.py",
         "command_results"
       ],
-      "reason": "14 mutantes em copia com controle limpo: sem --unshare-net, sem mascara Unix, sem sonda do backend, ferramenta ausente segue, relativo sem mascara, relativo nao provado segue, relativo sem identidade VFS, @ tratado como abstrato, absoluto sumido trava, falha do helper segue, /run sem tmpfs, alvo sob /run sem bind, claude sem prefixo, codex qa roda."
+      "reason": "22 mutantes em copia com controle limpo: rede, sonda do backend, ferramenta ausente, /run, prefixo, sonda por versao, marca, filtro ausente (com/sem alvos), connect sem supervisor, sem checagem de netns, dgram, ptrace, listener aninhado, x32, relativo no cwd errado, thread sem tgid, codex qa."
     },
     "coverage": {
       "applicable": false,
@@ -417,7 +506,7 @@
         "tests/test_qa_shell.py",
         "tests/test_wrappers.py"
       ],
-      "reason": "Sem ferramenta de cobertura para bash e o helper Python roda como subprocesso do qa-shell dentro do bwrap; cada ramo (uso, bwrap, socat, alvo invalido, sem servidor, ferramenta ausente, helper falhou, relativo provado/nao provado/homonimo, @, absoluto apagado) tem teste proprio e mutante morto."
+      "reason": "Sem cobertura para bash; qa-seccomp roda como subprocesso dentro do bwrap e do proprio filtro (coverage nao instrumenta o supervisor pos-fork). Cada ramo (connect nao-UNIX, UNIX abstrato, caminho absoluto/relativo/proc fd, netns, thread/tgid, escapes) tem teste real e mutante morto."
     },
     "acceptance": {
       "applicable": true,
@@ -455,9 +544,9 @@
             "qa"
           ],
           "returncode": 0,
-          "stdout": "...............................                                          [100%]\n31 passed, 42 deselected in 5.75s\n",
+          "stdout": ".........................................                                [100%]\n41 passed, 42 deselected in 9.98s\n",
           "stderr": "",
-          "duration_s": 5.879
+          "duration_s": 10.18
         }
       ],
       "evidence": [
@@ -495,9 +584,9 @@
             "no:cacheprovider"
           ],
           "returncode": 0,
-          "stdout": "............................. [ 16%]\n........................................................................ [ 20%]\n........................................................................ [ 23%]\n........................................................................ [ 27%]\n........................................................................ [ 30%]\n.............................................................. [ 33%]\n........................................................................ [ 37%]\n........................................................................ [ 41%]\n........................................................................ [ 44%]\n........................................................................ [ 48%]\n........................................................................ [ 51%]\n........................................................................ [ 55%]\n........................................................................ [ 58%]\n........................................................................ [ 62%]\n........................................................................ [ 66%]\n........................................................................ [ 69%]\n........................................................................ [ 73%]\n........................................................................ [ 76%]\n........................................................................ [ 80%]\n........................................................................ [ 83%]\n........................................................................ [ 87%]\n........................................................................ [ 91%]\n........................................................................ [ 94%]\n........................................................................ [ 98%]\n...................................                                      [100%]\n2015 passed, 36 subtests passed in 312.70s (0:05:12)\n",
+          "stdout": "............................. [ 16%]\n........................................................................ [ 20%]\n........................................................................ [ 23%]\n........................................................................ [ 27%]\n........................................................................ [ 30%]\n.............................................................. [ 33%]\n........................................................................ [ 37%]\n........................................................................ [ 40%]\n........................................................................ [ 44%]\n........................................................................ [ 48%]\n........................................................................ [ 51%]\n........................................................................ [ 55%]\n........................................................................ [ 58%]\n........................................................................ [ 62%]\n........................................................................ [ 65%]\n........................................................................ [ 69%]\n........................................................................ [ 72%]\n........................................................................ [ 76%]\n........................................................................ [ 80%]\n........................................................................ [ 83%]\n........................................................................ [ 87%]\n........................................................................ [ 90%]\n........................................................................ [ 94%]\n........................................................................ [ 97%]\n.............................................                            [100%]\n2025 passed, 36 subtests passed in 387.53s (0:06:27)\n",
           "stderr": "",
-          "duration_s": 312.91
+          "duration_s": 388.115
         }
       ],
       "evidence": [
@@ -520,6 +609,9 @@
           "bash",
           "-c",
           "n=0; for s in $(tail -n +2 /proc/net/unix | awk '{print $8}' | grep '^/' | sort -u); do [ -S \"$s\" ] || continue; timeout 2 socat -u OPEN:/dev/null UNIX-CONNECT:\"$s\" 2>/dev/null || continue; if bin/qa-shell \"timeout 2 socat -u OPEN:/dev/null UNIX-CONNECT:$s\" 2>/dev/null; then echo ABERTO $s; exit 1; fi; n=$((n+1)); done; echo fechados=$n; [ $n -ge 1 ]"
+        ],
+        [
+          "e2e-local/filtro_apps.sh"
         ]
       ],
       "command_results": [
@@ -532,7 +624,7 @@
           "returncode": 0,
           "stdout": "",
           "stderr": "",
-          "duration_s": 0.053
+          "duration_s": 0.066
         },
         {
           "argv": [
@@ -541,16 +633,25 @@
             "n=0; for s in $(tail -n +2 /proc/net/unix | awk '{print $8}' | grep '^/' | sort -u); do [ -S \"$s\" ] || continue; timeout 2 socat -u OPEN:/dev/null UNIX-CONNECT:\"$s\" 2>/dev/null || continue; if bin/qa-shell \"timeout 2 socat -u OPEN:/dev/null UNIX-CONNECT:$s\" 2>/dev/null; then echo ABERTO $s; exit 1; fi; n=$((n+1)); done; echo fechados=$n; [ $n -ge 1 ]"
           ],
           "returncode": 0,
-          "stdout": "fechados=61\n",
+          "stdout": "fechados=68\n",
           "stderr": "",
-          "duration_s": 3.317
+          "duration_s": 5.166
+        },
+        {
+          "argv": [
+            "e2e-local/filtro_apps.sh"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "ECONNREFUSED\nchrome-ok\n",
+          "duration_s": 0.866
         }
       ],
       "evidence": [
         "bin/qa-shell",
         "command_results"
       ],
-      "reason": "qa-shell real: internet fechada; todo socket Unix vivo do host que aceita conexao fora (ex. docker do BuscaGames) recusa dentro. Prova com claude-ask real no gate do git-revisor."
+      "reason": "qa-shell real: internet fechada; todo socket Unix vivo do host que aceita conexao fora recusa dentro; node e Chrome com sandbox proprio funcionam sob o filtro. QA real com claude-ask (sonda + haiku) no gate do git-revisor."
     }
   },
   "metrics": {
@@ -563,5 +664,5 @@
     "coverage_branch_pct": 88.18,
     "mutation_score_pct": 100.0
   },
-  "finished_at": "2026-11-29T06:08:57.050589+00:00"
+  "finished_at": "2026-11-29T12:17:29.605695+00:00"
 }
