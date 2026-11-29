@@ -254,6 +254,24 @@ def test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel(qa_shell, tmp_path
     assert com_alvo.stdout.split("\n")[:2] == ["FECHADO 13", "FECHADO 13"]
 
 
+@precisa_rede
+def test_socket_do_host_por_proc_self_fd_fica_inalcancavel(qa_shell, tmp_path):
+    """fd O_PATH para socket do host, conectado via /proc/self/fd, dá EACCES."""
+    alvo = tmp_path / "via-fd.sock"
+    servidor = _ServidorUnix(str(alvo), _HandlerHTTP)
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    cmd = ("python3 -I -c 'import os,socket,sys\n"
+           "fd=os.open(sys.argv[1], os.O_PATH)\n"
+           "try:\n socket.socket(socket.AF_UNIX).connect(\"/proc/self/fd/%%d\" %% fd); print(\"ABRIU\")\n"
+           "except OSError as e: print(\"FECHADO\", e.errno)' '%s'" % alvo)
+    try:
+        proc = _run(qa_shell, cmd, tmp_path)
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+    assert (proc.returncode, proc.stdout.strip()) == (0, "FECHADO 13"), proc.stderr
+
+
 @precisa_bwrap
 def test_alvo_sem_servidor_falha_fechado_sem_rodar(qa_shell, tmp_path):
     """Socket que existe mas não aceita conexão não deixa o comando rodar."""

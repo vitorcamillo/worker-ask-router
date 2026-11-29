@@ -16,12 +16,6 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 
-# Sonda do claude-ask --mode qa: prova que o CLI passou o comando por aqui.
-if [ -n "${QA_SHELL_MARCA:-}" ]; then
-  printf 'ok\n' >> "$QA_SHELL_MARCA" 2>/dev/null || true
-fi
-unset QA_SHELL_MARCA
-
 command -v bwrap >/dev/null 2>&1 || {
   echo "qa-shell: bwrap ausente; comando do QA não roda com rede aberta" >&2
   exit 1

@@ -92,14 +92,27 @@ record = {
     "cwd": os.getcwd(),
     "tmpdir": os.environ.get("TMPDIR"),
     "shell_prefix": os.environ.get("CLAUDE_CODE_SHELL_PREFIX"),
-    "qa_marca": os.environ.get("QA_SHELL_MARCA"),
     "anthropic_env": {k: v for k, v in os.environ.items() if k.startswith("ANTHROPIC_")},
 }
 with open(os.path.join(cap, name + "." + str(index) + ".json"), "w", encoding="utf-8") as fh:
     json.dump(record, fh, ensure_ascii=False, indent=1)
-if os.environ.get("QA_SHELL_MARCA") and os.environ.get("STUB_PREFIXO") == "honra":
+modo_prefixo = os.environ.get("STUB_PREFIXO")
+if modo_prefixo and "exatamente o comando: " in sys.argv[-1]:
+    # Sonda do claude-ask: o comando pedido vai pelo prefixo (honra), so um
+    # hook vai (hook) ou o execve do prefixo falha (e2big).
     import subprocess
-    subprocess.run([os.environ["CLAUDE_CODE_SHELL_PREFIX"], "true"], check=False)
+    pedido = sys.argv[-1].split("exatamente o comando: ", 1)[1].split(" . Depois", 1)[0] + " ."
+    prefixo = os.environ["CLAUDE_CODE_SHELL_PREFIX"]
+    if modo_prefixo == "honra":
+        subprocess.run([prefixo, pedido], check=False)
+    elif modo_prefixo == "hook":
+        subprocess.run([prefixo, "true"], check=False)
+        subprocess.run(["bash", "-c", pedido], check=False)
+    elif modo_prefixo == "e2big":
+        try:
+            subprocess.run([prefixo, pedido], env=dict(os.environ, X="x" * 200000), check=False)
+        except OSError:
+            pass
 
 tag = "STUB_BEHAVIOR_" + name.upper().replace("-", "_")
 behavior = os.environ.get(tag, "fail_error" if name == "ocx" else "ok")
@@ -243,7 +256,7 @@ class WrapperTestBase(unittest.TestCase):
         aprovadas = os.path.join(self.fakehome, ".local", "state", "worker-ask")
         os.makedirs(aprovadas, exist_ok=True)
         with open(os.path.join(aprovadas, "qa-prefixo-aprovado"), "w", encoding="utf-8") as fh:
-            fh.write("9.9.9 (stub)\n")
+            fh.write("execve-v2:9.9.9 (stub)\n")
         for name in WRAPPER_NAMES + WRAPPER_HELPERS:
             dst = os.path.join(self.wrappers, name)
             shutil.copyfile(os.path.join(WRAPPERS_SRC, name), dst)
@@ -821,12 +834,10 @@ class ClaudeAskContratoTest(WrapperTestBase):
         capturas = self.captures_in(qa_cap, "claude")
         self.assertEqual(len(capturas), 2)
         self.assertEqual(self.flag(capturas[0]["argv"], "--model"), "haiku")
-        self.assertIsNotNone(capturas[0]["qa_marca"])
-        self.assertIn("exatamente o comando: true", capturas[0]["argv"][-1])
-        self.assertIsNone(capturas[1]["qa_marca"])
+        self.assertRegex(capturas[0]["argv"][-1], r"exatamente o comando: : qa-sonda-[0-9a-f]{16} \.")
+        self.assertNotIn("qa-sonda-", capturas[1]["argv"][-1])
         with open(aprovadas, encoding="utf-8") as fh:
-            self.assertEqual(fh.readlines()[-1], "8.0.0 (stub)\n")
-        self.assertFalse(os.path.exists(os.path.join(self.cwd, ".qa-sonda-prefixo")))
+            self.assertEqual(fh.readlines()[-1], "execve-v2:8.0.0 (stub)\n")
 
         cwd_novo = os.path.join(self.root, "cwd-ja-aprovado")
         os.makedirs(cwd_novo)
@@ -838,7 +849,6 @@ class ClaudeAskContratoTest(WrapperTestBase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         capturas_novas = self.captures_in(qa_cap_novo, "claude")
         self.assertEqual(len(capturas_novas), 1)
-        self.assertIsNone(capturas_novas[0]["qa_marca"])
 
     def test_qa_versao_que_ignora_prefixo_sai_75_sem_rodar_tarefa(self):
         if not shutil.which("bwrap"):
@@ -854,7 +864,47 @@ class ClaudeAskContratoTest(WrapperTestBase):
         self.assertIn("nao passou o comando pelo qa-shell", proc.stderr)
         self.assertEqual(len(self.captures_in(qa_cap, "claude")), 1)
         self.assertFalse(os.path.exists(aprovadas))  # nada aprovado
-        self.assertFalse(os.path.exists(os.path.join(self.cwd, ".qa-sonda-prefixo")))
+
+    def _sonda_recusada(self, versao, modo, aprovadas_antes=None):
+        if not shutil.which("bwrap"):
+            self.skipTest("bwrap necessario para executar o qa-shell real")
+        aprovadas = os.path.join(
+            self.fakehome, ".local", "state", "worker-ask", "qa-prefixo-aprovado")
+        with open(aprovadas, "w", encoding="utf-8") as fh:
+            fh.write(aprovadas_antes or "")
+        qa_cap = os.path.join(self.cwd, "capture")
+        proc = self.run_wrapper(
+            "claude-ask", ["--cwd", self.cwd, "--mode", "qa", "tarefa " + modo],
+            extra_env={"STUB_CAPTURE_DIR": qa_cap, "STUB_VERSION": versao, "STUB_PREFIXO": modo})
+        self.assertEqual(proc.returncode, 75, proc.stderr)
+        self.assertIn("nao passou o comando pelo qa-shell", proc.stderr)
+        self.assertEqual(len(self.captures_in(qa_cap, "claude")), 1)  # tarefa nao rodou
+        with open(aprovadas, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), aprovadas_antes or "")
+
+    def test_qa_sonda_nao_aprova_quando_so_o_hook_passa_pelo_prefixo(self):
+        self._sonda_recusada("8.2.0 (stub)", "hook")
+
+    def test_qa_sonda_nao_aprova_execve_falho_do_prefixo(self):
+        self._sonda_recusada("8.3.0 (stub)", "e2big")
+
+    def test_qa_aprovacao_legada_pela_marca_nao_vale(self):
+        # Formato antigo (so a versao) vinha da marca forjavel: sonda roda de novo.
+        self._sonda_recusada("8.4.0 (stub)", "hook", "8.4.0 (stub)\n")
+
+    def test_qa_sonda_recusa_registro_em_area_gravavel_pelo_sandbox(self):
+        aprovadas = os.path.join(
+            self.fakehome, ".local", "state", "worker-ask", "qa-prefixo-aprovado")
+        os.unlink(aprovadas)
+        qa_cap = os.path.join(self.cwd, "capture")
+        proc = self.run_wrapper(
+            "claude-ask", ["--cwd", self.cwd, "--mode", "qa", "tarefa tmp no cwd"],
+            extra_env={"STUB_CAPTURE_DIR": qa_cap, "STUB_VERSION": "8.5.0 (stub)",
+                       "STUB_PREFIXO": "honra", "TMPDIR": self.cwd})
+        self.assertEqual(proc.returncode, 75, proc.stderr)
+        self.assertIn("area gravavel pelo sandbox", proc.stderr)
+        self.assertFalse(os.path.exists(qa_cap))  # nem sonda nem tarefa rodaram
+        self.assertEqual([n for n in os.listdir(self.cwd) if n.startswith("tmp.")], [])
 
     def test_qa_sem_versao_do_cli_sai_75_sem_chamar(self):
         proc = self.run_wrapper(
@@ -863,17 +913,6 @@ class ClaudeAskContratoTest(WrapperTestBase):
         self.assertEqual(proc.returncode, 75, proc.stderr)
         self.assertIn("sem versao do Claude CLI", proc.stderr)
         self.assertEqual(self.captures("claude"), [])
-
-    def test_qa_marca_nao_vaza_para_a_tarefa(self):
-        qa_cap = os.path.join(self.cwd, "capture")
-        proc = self.run_wrapper(
-            "claude-ask", ["--cwd", self.cwd, "--mode", "qa", "tarefa sem marca"],
-            extra_env={"STUB_CAPTURE_DIR": qa_cap,
-                       "QA_SHELL_MARCA": os.path.join(self.root, "x")})
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        capturas = self.captures_in(qa_cap, "claude")
-        self.assertEqual(len(capturas), 1)
-        self.assertIsNone(capturas[0]["qa_marca"])
 
     def test_qa_sem_qa_shell_falha_fechado_sem_chamar_cli(self):
         # claude-ask copiado sem qa-shell ao lado: o modo qa nao pode rodar
