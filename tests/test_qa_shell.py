@@ -135,8 +135,14 @@ def test_sem_alvos_porta_do_host_fica_inalcancavel(qa_shell, tmp_path):
 
 
 @precisa_rede
-def test_alvo_publicado_em_loopback_e_demais_portas_recusadas(qa_shell, tmp_path):
-    sock_path = tmp_path / "alvo.sock"
+@pytest.mark.parametrize("em_run", [False, True])
+def test_alvo_publicado_em_loopback_e_demais_portas_recusadas(qa_shell, tmp_path, em_run):
+    """Alvo sob /run (onde a guarda fica) volta por bind por cima do tmpfs."""
+    if em_run and not os.access(RUN_USER, os.W_OK):
+        pytest.skip("/run/user/<uid> indisponivel")
+    import tempfile
+    base = Path(tempfile.mkdtemp(prefix="qa-alvo-", dir=RUN_USER)) if em_run else tmp_path
+    sock_path = base / "alvo.sock"
     servidor = _ServidorUnix(str(sock_path), _HandlerHTTP)
     thread = threading.Thread(target=servidor.serve_forever, daemon=True)
     thread.start()
@@ -163,6 +169,8 @@ def test_alvo_publicado_em_loopback_e_demais_portas_recusadas(qa_shell, tmp_path
         host.close()
         servidor.shutdown()
         servidor.server_close()
+        if em_run:
+            shutil.rmtree(base, ignore_errors=True)
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
 
 
@@ -347,3 +355,34 @@ def test_socket_absoluto_com_arquivo_apagado_nao_trava(qa_shell, tmp_path):
     finally:
         s.close()
     assert (proc.returncode, proc.stdout.strip()) == (0, "rodou"), proc.stderr
+
+
+RUN_USER = Path("/run/user/%d" % os.getuid())
+
+
+@precisa_rede
+@pytest.mark.skipif(not os.access(RUN_USER, os.W_OK), reason="/run/user/<uid> indisponivel")
+@pytest.mark.parametrize("renomeado", [False, True])
+def test_socket_em_run_criado_ou_renomeado_depois_fica_fechado(qa_shell, tmp_path, renomeado):
+    """/run vira tmpfs: socket que aparece ali depois da coleta também fica fora."""
+    import tempfile, time  # noqa: E401
+    d = Path(tempfile.mkdtemp(prefix="qa-run-", dir=RUN_USER))
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        if renomeado:  # vivo na coleta com outro nome; senão nasce depois
+            s.bind(str(d / "antes.sock"))
+            s.listen(1)
+        cmd =("sleep 1; python3 -I -c 'import socket\ntry:\n socket.socket(socket.AF_UNIX).connect"
+               "(\"%s\"); print(\"ABRIU\")\nexcept OSError: print(\"FECHADO\")'" % (d / "final.sock"))
+        proc = subprocess.Popen([str(qa_shell), cmd], env=_env(), stdout=subprocess.PIPE, text=True)
+        time.sleep(0.4)
+        if renomeado:
+            os.rename(d / "antes.sock", d / "final.sock")
+        else:
+            s.bind(str(d / "final.sock"))
+            s.listen(1)
+        saida, _ = proc.communicate(timeout=60)
+    finally:
+        s.close()
+        shutil.rmtree(d, ignore_errors=True)
+    assert (proc.returncode, saida.strip()) == (0, "FECHADO")

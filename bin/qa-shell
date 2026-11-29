@@ -75,7 +75,18 @@ if ! wait "$_diag_pid"; then
   echo "qa-shell: não foi possível identificar os sockets Unix do host" >&2
   exit 1
 fi
+# /run (docker.sock, /run/user/*: dbus, IPC de agentes) vira tmpfs vazio: socket
+# criado ou renomeado ali depois da coleta também fica fora. Alvo sob /run volta
+# por bind; fora de /run vale a máscara dos sockets vivos.
+isolar_run=()
+if [ -d /run ] && [ ! -L /run ]; then
+  isolar_run=(--tmpfs /run)
+  for _p in "${permitidos[@]:-}"; do
+    case "$_p" in /run/*) isolar_run+=(--bind "$_p" "$_p") ;; esac
+  done
+fi
 for _real in "${_lista[@]}"; do
+    [ "${#isolar_run[@]}" -gt 0 ] && case "$_real" in /run/*) continue ;; esac
     _livre=0
     for _p in "${permitidos[@]:-}"; do
       [ "$_p" = "$_real" ] && _livre=1
@@ -89,7 +100,7 @@ done
 # Sem --tmpfs /tmp: o arquivo de cwd que o Claude usa em /tmp precisa ser o mesmo.
 # --unshare-pid: ao fim do comando o namespace inteiro morre (socat e filhos
 # de conexoes abertas nao sobram nem mantem a rede do QA viva).
-exec bwrap --bind / / --dev /dev --proc /proc "${mascaras[@]}" --unshare-net --unshare-pid --die-with-parent -- \
+exec bwrap --bind / / --dev /dev --proc /proc "${isolar_run[@]}" "${mascaras[@]}" --unshare-net --unshare-pid --die-with-parent -- \
   bash -c '
 cmd=$1
 alvos=${2:-}

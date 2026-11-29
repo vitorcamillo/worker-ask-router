@@ -35,6 +35,8 @@ MUTANTES = {
                              'if not name or name[:1] in (b"\\0", b"@"):', SHELL),
     "absoluto_sumido_trava": (SOCK, "            except OSError:\n                continue\n            if stat",
                               "            except OSError:\n                raise\n            if stat", SHELL),
+    "run_sem_tmpfs": ("bin/qa-shell", "  isolar_run=(--tmpfs /run)\n", "  isolar_run=(--die-with-parent)\n", SHELL),
+    "alvo_run_sem_bind": ("bin/qa-shell", 'isolar_run+=(--bind "$_p" "$_p")', ":", SHELL),
     "falha_do_helper_segue": ("bin/qa-shell", 'if ! wait "$_diag_pid"; then', "if false; then", SHELL),
     "claude_sem_prefixo": ("bin/claude-ask", 'qa_env+=(CLAUDE_CODE_SHELL_PREFIX="$qa_shell")', ":", WRAP),
     "codex_qa_roda": ("bin/codex-ask", 'proxy proibido)" >&2\n  exit 75', 'proxy proibido)" >&2\n  true', WRAP),
