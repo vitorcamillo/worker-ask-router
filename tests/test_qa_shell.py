@@ -371,7 +371,7 @@ def test_socket_em_run_criado_ou_renomeado_depois_fica_fechado(qa_shell, tmp_pat
             s.bind(str(d / "antes.sock"))
             s.listen(1)
         cmd =("sleep 1; python3 -I -c 'import socket\ntry:\n socket.socket(socket.AF_UNIX).connect"
-               "(\"%s\"); print(\"ABRIU\")\nexcept OSError: print(\"FECHADO\")\nimport os; print(os.path.exists(\"%s\"))'" % (d / "final.sock", d))
+               "(\"%s\"); print(\"ABRIU\")\nexcept OSError as e: print(\"FECHADO\", e.errno)\nimport os; print(os.path.exists(\"%s\"))'" % (d / "final.sock", d))
         proc = subprocess.Popen([str(qa_shell), cmd], env=_env(), stdout=subprocess.PIPE, text=True)
         time.sleep(0.4)
         if renomeado:
@@ -383,7 +383,8 @@ def test_socket_em_run_criado_ou_renomeado_depois_fica_fechado(qa_shell, tmp_pat
     finally:
         s.close()
         shutil.rmtree(d, ignore_errors=True)
-    assert (proc.returncode, saida.strip()) == (0, "FECHADO\nFalse")
+    # sob /run (tmpfs) o caminho do host nem existe: ENOENT, não EACCES
+    assert (proc.returncode, saida.strip()) == (0, "FECHADO 2\nFalse")
 
 
 @precisa_rede
@@ -452,3 +453,39 @@ def test_qa_shell_nao_monta_nada_sobre_caminho_do_host():
     conteudo = ORIGEM_QA_SHELL.read_text(encoding="utf-8")
     assert "--ro-bind /dev/null" not in conteudo
     assert "qa-unix-sockets" not in conteudo
+
+
+@precisa_rede
+def test_falha_ao_instalar_filtro_sai_1_sem_rodar(qa_shell, tmp_path):
+    """Filtro que não instala: qa-shell sai 1 e o comando não roda."""
+    pasta = tmp_path / "bin"
+    pasta.mkdir()
+    copia = pasta / "qa-shell"
+    shutil.copy2(qa_shell, copia)
+    filtro = qa_shell.with_name("qa-seccomp").read_text(encoding="utf-8")
+    assert filtro.count("lfd = instalar()") == 1
+    (pasta / "qa-seccomp").write_text(
+        filtro.replace("lfd = instalar()", "raise OSError('falha injetada')"),
+        encoding="utf-8")
+    marca = tmp_path / "rodou"
+    proc = _run(copia, "touch '%s'" % marca, tmp_path)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "filtro não instalado" in proc.stderr
+    assert not marca.exists()
+
+
+@precisa_rede
+@pytest.mark.parametrize("app", ["node", "git", "chrome", "chrome-no-sandbox"])
+def test_apps_reais_funcionam_sob_o_filtro(qa_shell, tmp_path, app):
+    """node, git e Chrome headless (com e sem sandbox próprio) sob o filtro."""
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    if not (chrome if app.startswith("chrome") else shutil.which(app)):
+        pytest.skip("%s ausente" % app)
+    cmd = {
+        "node": "node -e 'require(\"net\").connect(1,\"127.0.0.1\").on(\"error\",e=>console.log(e.code))'",
+        "git": "git init -q g && git -C g -c user.email=a@b -c user.name=t commit -q --allow-empty -m x && echo ok",
+    }.get(app) or ("timeout 90 %s --headless=new %s--disable-gpu --dump-dom 'data:text/html,<p>ok</p>' 2>/dev/null"
+                   % (chrome, "--no-sandbox " if app.endswith("no-sandbox") else ""))
+    proc = _run(qa_shell, cmd, tmp_path)
+    esperado = {"node": "ECONNREFUSED", "git": "ok"}.get(app, "<p>ok</p>")
+    assert proc.returncode == 0 and esperado in proc.stdout, (proc.stdout, proc.stderr[-500:])

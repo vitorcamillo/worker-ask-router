@@ -45,7 +45,10 @@ MUTANTES = {
     "listener_aninhado": (SECC, '_i(JSET, 8, 0, 1)', '_i(JSET, 0, 0, 1)', SHELL),
     "x32_liberado": (SECC, '_i(JGE, 0x40000000, 0, 1)', '_i(JGE, 0xFFFFFFFF, 0, 1)', SHELL),
     "relativo_no_cwd_errado": (SECC, 'else b"/proc/%d/cwd/" % pid', 'else b""', SHELL),
-    "thread_sem_tgid": (SECC, 'pidfd = libc.syscall(434, tgid, 0)', 'pidfd = libc.syscall(434, pid, 0)', SHELL),
+    "filtro_falho_segue": (SECC, "        except Exception as e:\n            sys.stderr.write(\"qa-seccomp: %s\\n\" % e)\n",
+                           "        except Exception as e:\n            sys.stderr.write(\"qa-seccomp: %s\\n\" % e)\n"
+                           "            os.execvp(sys.argv[1], sys.argv[1:])\n", SHELL),
+    "thread_sem_tgid":(SECC, 'pidfd = libc.syscall(434, tgid, 0)', 'pidfd = libc.syscall(434, pid, 0)', SHELL),
 }
 IGNORAR = shutil.ignore_patterns(".git", ".planning", "out-*", "__pycache__", "node_modules", ".pytest_cache")
 

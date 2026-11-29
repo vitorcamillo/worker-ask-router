@@ -14,11 +14,11 @@
       "tests/test_wrappers.py"
     ],
     "acceptance": [
-      "Dentro do qa-shell, com ou sem alvos, conectar a socket Unix do host da EACCES: absoluto, relativo, iniciado por @, via /proc/self/fd, hardlink, criado ou renomeado depois, em /run ou fora",
+      "Dentro do qa-shell, com ou sem alvos, connect a socket Unix do host fora de /run da EACCES (absoluto, relativo, @, /proc/self/fd, hardlink, criado ou renomeado depois); sob /run, que vira tmpfs, o caminho do host nem existe (ENOENT)",
       "Socket criado no proprio sandbox conecta: absoluto, relativo apos chdir, abstrato e de outra thread; socketpair funciona",
       "Negados: AF_UNIX datagrama, VSOCK, ptrace, io_uring, filtro seccomp aninhado com listener, ABI x32 e memoria do supervisor",
       "qa-shell nao monta nada sobre caminho do host; qa-unix-sockets.py removido",
-      "Ferramenta ausente ou filtro que nao instala: exit 1 sem rodar o comando",
+      "Ferramenta ausente ou filtro que nao instala: exit 1 sem rodar o comando (falha injetada no qa-seccomp)",
       "Chrome headless (com e sem sandbox proprio), curl, node e git funcionam sob o filtro, inclusive num QA real",
       "Versao nova do Claude CLI passa por sonda (haiku roda true); so aprova se o comando passou pelo qa-shell, senao exit 75 sem rodar a tarefa",
       "Versao ja aprovada nao repete a sonda; sem versao sai 75; a marca da sonda nao chega a tarefa"
@@ -59,9 +59,9 @@
             "tests/test_install.py"
           ],
           "returncode": 0,
-          "stdout": "........................................................................ [ 63%]\n.........................................                                [100%]\n113 passed in 14.41s\n",
+          "stdout": "........................................................................ [ 61%]\n..............................................                           [100%]\n118 passed in 17.91s\n",
           "stderr": "",
-          "duration_s": 16.06
+          "duration_s": 18.179
         }
       ],
       "evidence": [
@@ -105,9 +105,9 @@
             "inalcancavel or fechado or proprio_sandbox or escapes or nao_monta or sem_servidor"
           ],
           "returncode": 0,
-          "stdout": "................                                                         [100%]\n16 passed, 12 deselected in 7.28s\n",
+          "stdout": "................                                                         [100%]\n16 passed, 17 deselected in 7.40s\n",
           "stderr": "",
-          "duration_s": 7.559
+          "duration_s": 7.618
         }
       ],
       "evidence": [
@@ -234,7 +234,7 @@
           "returncode": 0,
           "stdout": "",
           "stderr": "",
-          "duration_s": 0.007
+          "duration_s": 0.002
         },
         {
           "argv": [
@@ -245,7 +245,7 @@
           "returncode": 0,
           "stdout": "",
           "stderr": "",
-          "duration_s": 0.004
+          "duration_s": 0.002
         },
         {
           "argv": [
@@ -256,7 +256,7 @@
           "returncode": 0,
           "stdout": "",
           "stderr": "",
-          "duration_s": 0.005
+          "duration_s": 0.002
         },
         {
           "argv": [
@@ -268,7 +268,7 @@
           "returncode": 0,
           "stdout": "All checks passed!\n",
           "stderr": "",
-          "duration_s": 0.033
+          "duration_s": 0.054
         },
         {
           "argv": [
@@ -281,7 +281,7 @@
           "returncode": 0,
           "stdout": "All checks passed!\n",
           "stderr": "",
-          "duration_s": 0.022
+          "duration_s": 0.016
         },
         {
           "argv": [
@@ -293,7 +293,7 @@
           "returncode": 0,
           "stdout": "",
           "stderr": "",
-          "duration_s": 0.055
+          "duration_s": 0.039
         },
         {
           "argv": [
@@ -305,8 +305,8 @@
           ],
           "returncode": 0,
           "stdout": "",
-          "stderr": "\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 10.1ms\n\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
-          "duration_s": 0.061
+          "stderr": "\u001b[90m9:39AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 7.04ms\n\u001b[90m9:39AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.044
         },
         {
           "argv": [
@@ -318,8 +318,8 @@
           ],
           "returncode": 0,
           "stdout": "",
-          "stderr": "\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 20.5ms\n\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
-          "duration_s": 0.077
+          "stderr": "\u001b[90m9:39AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 19.8ms\n\u001b[90m9:39AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.068
         },
         {
           "argv": [
@@ -331,8 +331,8 @@
           ],
           "returncode": 0,
           "stdout": "",
-          "stderr": "\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 15.1ms\n\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
-          "duration_s": 0.046
+          "stderr": "\u001b[90m9:39AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 9.14ms\n\u001b[90m9:39AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.042
         },
         {
           "argv": [
@@ -343,7 +343,7 @@
           "returncode": 0,
           "stdout": "",
           "stderr": "",
-          "duration_s": 0.051
+          "duration_s": 0.04
         },
         {
           "argv": [
@@ -354,7 +354,7 @@
           "returncode": 0,
           "stdout": "All checks passed!\n",
           "stderr": "",
-          "duration_s": 0.013
+          "duration_s": 0.009
         },
         {
           "argv": [
@@ -366,35 +366,35 @@
           ],
           "returncode": 0,
           "stdout": "",
-          "stderr": "\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 4.96ms\n\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
-          "duration_s": 0.044
-        },
-        {
-          "argv": [
-            "gitleaks",
-            "dir",
-            "bin/claude-ask",
-            "--no-banner",
-            "--redact"
-          ],
-          "returncode": 0,
-          "stdout": "",
-          "stderr": "\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 24.3ms\n\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
-          "duration_s": 0.084
-        },
-        {
-          "argv": [
-            "python3",
-            "-c",
-            "import ast;ast.parse(open('bin/qa-seccomp').read())"
-          ],
-          "returncode": 0,
-          "stdout": "",
-          "stderr": "",
+          "stderr": "\u001b[90m9:39AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 3.69ms\n\u001b[90m9:39AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
           "duration_s": 0.043
         },
         {
           "argv": [
+            "gitleaks",
+            "dir",
+            "bin/claude-ask",
+            "--no-banner",
+            "--redact"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "\u001b[90m9:39AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 8.12ms\n\u001b[90m9:39AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.033
+        },
+        {
+          "argv": [
+            "python3",
+            "-c",
+            "import ast;ast.parse(open('bin/qa-seccomp').read())"
+          ],
+          "returncode": 0,
+          "stdout": "",
+          "stderr": "",
+          "duration_s": 0.036
+        },
+        {
+          "argv": [
             "bash",
             "-c",
             "ruff check --stdin-filename qa_seccomp.py - < bin/qa-seccomp"
@@ -402,7 +402,7 @@
           "returncode": 0,
           "stdout": "All checks passed!\n",
           "stderr": "",
-          "duration_s": 0.01
+          "duration_s": 0.009
         },
         {
           "argv": [
@@ -414,8 +414,8 @@
           ],
           "returncode": 0,
           "stdout": "",
-          "stderr": "\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 5.69ms\n\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
-          "duration_s": 0.06
+          "stderr": "\u001b[90m9:39AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 6ms\n\u001b[90m9:39AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.051
         },
         {
           "argv": [
@@ -427,8 +427,8 @@
           ],
           "returncode": 0,
           "stdout": "",
-          "stderr": "\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 12.6ms\n\u001b[90m9:09AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
-          "duration_s": 0.058
+          "stderr": "\u001b[90m9:39AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 16ms\n\u001b[90m9:39AM\u001b[0m \u001b[32mINF\u001b[0m no leaks found\n",
+          "duration_s": 0.062
         }
       ],
       "evidence": [
@@ -456,9 +456,9 @@
             "import ast;from pathlib import Path;t=ast.parse(Path('tests/test_qa_shell.py').read_text());n=sum(isinstance(x,ast.FunctionDef) and x.name.startswith('test_') for x in ast.walk(t));print(n);assert n>=14"
           ],
           "returncode": 0,
-          "stdout": "18\n",
+          "stdout": "20\n",
           "stderr": "",
-          "duration_s": 0.044
+          "duration_s": 0.056
         }
       ],
       "evidence": [
@@ -486,16 +486,16 @@
             "scripts/verificar_qa_shell.py"
           ],
           "returncode": 0,
-          "stdout": "ected in 1.15s ['FAILED tests/test_wrappers.py::ClaudeAskContratoTest::test_qa_versao_que_ignora_prefixo_sai_75_sem_rodar_tarefa']\nmarca_vaza_para_tarefa morto 1 failed, 5 passed, 42 deselected in 0.72s ['FAILED tests/test_wrappers.py::ClaudeAskContratoTest::test_qa_marca_nao_vaza_para_a_tarefa']\nqa_shell_sem_marca morto 1 failed, 10 passed, 42 deselected in 0.82s ['FAILED tests/test_wrappers.py::ClaudeAskContratoTest::test_qa_sonda_versao_nova_que_honra_prefixo_aprova_e_roda']\ncodex_qa_roda morto 1 failed, 42 deselected in 0.13s ['FAILED tests/test_wrappers.py::CodexAskContratoTest::test_qa_indisponivel_exit_75_sem_chamar_cli']\nsem_filtro_sem_alvos morto 1 failed, 10 passed in 2.52s ['FAILED tests/test_qa_shell.py::test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel']\nsem_filtro_com_alvos morto 1 failed, 10 passed in 2.69s ['FAILED tests/test_qa_shell.py::test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel']\nconnect_sem_supervisor morto 1 failed, 10 passed in 2.72s ['FAILED tests/test_qa_shell.py::test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel']\nsem_checagem_netns morto 1 failed, 10 passed in 2.62s ['FAILED tests/test_qa_shell.py::test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel']\ndgram_liberado morto 1 failed, 26 passed in 9.00s ['FAILED tests/test_qa_shell.py::test_escapes_do_filtro_negados']\nptrace_liberado morto 1 failed, 26 passed in 9.09s ['FAILED tests/test_qa_shell.py::test_escapes_do_filtro_negados']\nlistener_aninhado morto 1 failed, 26 passed in 8.95s ['FAILED tests/test_qa_shell.py::test_escapes_do_filtro_negados']\nx32_liberado morto 1 failed, 26 passed in 8.91s ['FAILED tests/test_qa_shell.py::test_escapes_do_filtro_negados']\nrelativo_no_cwd_errado morto 1 failed, 25 passed in 8.98s ['FAILED tests/test_qa_shell.py::test_socket_criado_no_proprio_sandbox_conecta']\nthread_sem_tgid morto 1 failed, 25 passed in 8.71s ['FAILED tests/test_qa_shell.py::test_socket_criado_no_proprio_sandbox_conecta']\n{\"mutation_score_pct\": 100.0}\n",
+          "stdout": "a_vaza_para_tarefa morto 1 failed, 5 passed, 42 deselected in 0.63s ['FAILED tests/test_wrappers.py::ClaudeAskContratoTest::test_qa_marca_nao_vaza_para_a_tarefa']\nqa_shell_sem_marca morto 1 failed, 10 passed, 42 deselected in 1.38s ['FAILED tests/test_wrappers.py::ClaudeAskContratoTest::test_qa_sonda_versao_nova_que_honra_prefixo_aprova_e_roda']\ncodex_qa_roda morto 1 failed, 42 deselected in 0.15s ['FAILED tests/test_wrappers.py::CodexAskContratoTest::test_qa_indisponivel_exit_75_sem_chamar_cli']\nsem_filtro_sem_alvos morto 1 failed, 10 passed in 2.50s ['FAILED tests/test_qa_shell.py::test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel']\nsem_filtro_com_alvos morto 1 failed, 10 passed in 2.74s ['FAILED tests/test_qa_shell.py::test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel']\nconnect_sem_supervisor morto 1 failed, 10 passed in 2.81s ['FAILED tests/test_qa_shell.py::test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel']\nsem_checagem_netns morto 1 failed, 10 passed in 3.04s ['FAILED tests/test_qa_shell.py::test_socket_unix_do_host_fora_dos_alvos_fica_inalcancavel']\ndgram_liberado morto 1 failed, 26 passed in 9.58s ['FAILED tests/test_qa_shell.py::test_escapes_do_filtro_negados']\nptrace_liberado morto 1 failed, 26 passed in 9.54s ['FAILED tests/test_qa_shell.py::test_escapes_do_filtro_negados']\nlistener_aninhado morto 1 failed, 26 passed in 9.40s ['FAILED tests/test_qa_shell.py::test_escapes_do_filtro_negados']\nx32_liberado morto 1 failed, 26 passed in 9.53s ['FAILED tests/test_qa_shell.py::test_escapes_do_filtro_negados']\nrelativo_no_cwd_errado morto 1 failed, 25 passed in 9.57s ['FAILED tests/test_qa_shell.py::test_socket_criado_no_proprio_sandbox_conecta']\nfiltro_falho_segue morto 1 failed, 28 passed in 9.67s ['FAILED tests/test_qa_shell.py::test_falha_ao_instalar_filtro_sai_1_sem_rodar']\nthread_sem_tgid morto 1 failed, 25 passed in 9.33s ['FAILED tests/test_qa_shell.py::test_socket_criado_no_proprio_sandbox_conecta']\n{\"mutation_score_pct\": 100.0}\n",
           "stderr": "",
-          "duration_s": 97.72
+          "duration_s": 116.821
         }
       ],
       "evidence": [
         "scripts/verificar_qa_shell.py",
         "command_results"
       ],
-      "reason": "22 mutantes em copia com controle limpo: rede, sonda do backend, ferramenta ausente, /run, prefixo, sonda por versao, marca, filtro ausente (com/sem alvos), connect sem supervisor, sem checagem de netns, dgram, ptrace, listener aninhado, x32, relativo no cwd errado, thread sem tgid, codex qa."
+      "reason": "23 mutantes em copia com controle limpo: rede, sonda do backend, ferramenta ausente, /run, prefixo, sonda por versao, marca, filtro ausente (com/sem alvos), connect sem supervisor, sem checagem de netns, dgram, ptrace, listener aninhado, x32, relativo no cwd errado, thread sem tgid, codex qa, filtro que falha seguindo para o exec."
     },
     "coverage": {
       "applicable": false,
@@ -544,9 +544,9 @@
             "qa"
           ],
           "returncode": 0,
-          "stdout": ".........................................                                [100%]\n41 passed, 42 deselected in 9.98s\n",
+          "stdout": "..............................................                           [100%]\n46 passed, 42 deselected in 13.97s\n",
           "stderr": "",
-          "duration_s": 10.18
+          "duration_s": 14.242
         }
       ],
       "evidence": [
@@ -584,9 +584,9 @@
             "no:cacheprovider"
           ],
           "returncode": 0,
-          "stdout": "............................. [ 16%]\n........................................................................ [ 20%]\n........................................................................ [ 23%]\n........................................................................ [ 27%]\n........................................................................ [ 30%]\n.............................................................. [ 33%]\n........................................................................ [ 37%]\n........................................................................ [ 40%]\n........................................................................ [ 44%]\n........................................................................ [ 48%]\n........................................................................ [ 51%]\n........................................................................ [ 55%]\n........................................................................ [ 58%]\n........................................................................ [ 62%]\n........................................................................ [ 65%]\n........................................................................ [ 69%]\n........................................................................ [ 72%]\n........................................................................ [ 76%]\n........................................................................ [ 80%]\n........................................................................ [ 83%]\n........................................................................ [ 87%]\n........................................................................ [ 90%]\n........................................................................ [ 94%]\n........................................................................ [ 97%]\n.............................................                            [100%]\n2025 passed, 36 subtests passed in 387.53s (0:06:27)\n",
+          "stdout": "............................. [ 16%]\n........................................................................ [ 20%]\n........................................................................ [ 23%]\n........................................................................ [ 27%]\n........................................................................ [ 30%]\n.............................................................. [ 33%]\n........................................................................ [ 37%]\n........................................................................ [ 40%]\n........................................................................ [ 44%]\n........................................................................ [ 47%]\n........................................................................ [ 51%]\n........................................................................ [ 54%]\n........................................................................ [ 58%]\n........................................................................ [ 62%]\n........................................................................ [ 65%]\n........................................................................ [ 69%]\n........................................................................ [ 72%]\n........................................................................ [ 76%]\n........................................................................ [ 79%]\n........................................................................ [ 83%]\n........................................................................ [ 86%]\n........................................................................ [ 90%]\n........................................................................ [ 93%]\n........................................................................ [ 97%]\n..................................................                       [100%]\n2030 passed, 36 subtests passed in 478.09s (0:07:58)\n",
           "stderr": "",
-          "duration_s": 388.115
+          "duration_s": 478.913
         }
       ],
       "evidence": [
@@ -611,7 +611,17 @@
           "n=0; for s in $(tail -n +2 /proc/net/unix | awk '{print $8}' | grep '^/' | sort -u); do [ -S \"$s\" ] || continue; timeout 2 socat -u OPEN:/dev/null UNIX-CONNECT:\"$s\" 2>/dev/null || continue; if bin/qa-shell \"timeout 2 socat -u OPEN:/dev/null UNIX-CONNECT:$s\" 2>/dev/null; then echo ABERTO $s; exit 1; fi; n=$((n+1)); done; echo fechados=$n; [ $n -ge 1 ]"
         ],
         [
-          "e2e-local/filtro_apps.sh"
+          "env",
+          "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+          "python3",
+          "-m",
+          "pytest",
+          "-q",
+          "-p",
+          "no:cacheprovider",
+          "tests/test_qa_shell.py",
+          "-k",
+          "apps_reais"
         ]
       ],
       "command_results": [
@@ -624,7 +634,7 @@
           "returncode": 0,
           "stdout": "",
           "stderr": "",
-          "duration_s": 0.066
+          "duration_s": 0.096
         },
         {
           "argv": [
@@ -633,25 +643,35 @@
             "n=0; for s in $(tail -n +2 /proc/net/unix | awk '{print $8}' | grep '^/' | sort -u); do [ -S \"$s\" ] || continue; timeout 2 socat -u OPEN:/dev/null UNIX-CONNECT:\"$s\" 2>/dev/null || continue; if bin/qa-shell \"timeout 2 socat -u OPEN:/dev/null UNIX-CONNECT:$s\" 2>/dev/null; then echo ABERTO $s; exit 1; fi; n=$((n+1)); done; echo fechados=$n; [ $n -ge 1 ]"
           ],
           "returncode": 0,
-          "stdout": "fechados=68\n",
+          "stdout": "fechados=69\n",
           "stderr": "",
-          "duration_s": 5.166
+          "duration_s": 5.766
         },
         {
           "argv": [
-            "e2e-local/filtro_apps.sh"
+            "env",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+            "python3",
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "tests/test_qa_shell.py",
+            "-k",
+            "apps_reais"
           ],
           "returncode": 0,
-          "stdout": "",
-          "stderr": "ECONNREFUSED\nchrome-ok\n",
-          "duration_s": 0.866
+          "stdout": "....                                                                     [100%]\n4 passed, 29 deselected in 2.80s\n",
+          "stderr": "",
+          "duration_s": 4.716
         }
       ],
       "evidence": [
         "bin/qa-shell",
         "command_results"
       ],
-      "reason": "qa-shell real: internet fechada; todo socket Unix vivo do host que aceita conexao fora recusa dentro; node e Chrome com sandbox proprio funcionam sob o filtro. QA real com claude-ask (sonda + haiku) no gate do git-revisor."
+      "reason": "qa-shell real: internet fechada; todo socket Unix vivo do host que aceita conexao fora recusa dentro; node, git e Chrome (com e sem sandbox proprio) sob o filtro (tests/test_qa_shell.py::test_apps_reais_funcionam_sob_o_filtro). QA real com claude-ask (sonda + haiku) no gate do git-revisor."
     }
   },
   "metrics": {
@@ -664,5 +684,5 @@
     "coverage_branch_pct": 88.18,
     "mutation_score_pct": 100.0
   },
-  "finished_at": "2026-11-29T12:17:29.605695+00:00"
+  "finished_at": "2026-11-29T12:49:59.740239+00:00"
 }
