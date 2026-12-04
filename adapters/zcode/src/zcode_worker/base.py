@@ -33,8 +33,8 @@ MEMINFO_PATH = os.environ.get("ZCODE_WORKER_CONTEXT_MEMINFO", "/proc/meminfo")
 # login quebrado sobrescreve o credentials.json compartilhado.
 AUTH_BASE = os.environ.get("ZCODE_WORKER_AUTH_BASE", os.path.join(DEFAULT_STATE, "auth"))
 PROVIDER_ID = "account:zai-individual-coding-plan"
-MODELS = ("glm-5.3-flash", "glm-5.3")
-PROVIDER_MODELS = {"glm-5.3-flash": "GLM-5.3-Flash", "glm-5.3": "GLM-5.3"}
+MODELS = ("glm-5.3-flash", "glm-5.3", "glm-5.4")
+PROVIDER_MODELS = {"glm-5.3-flash": "GLM-5.3-Flash", "glm-5.3": "GLM-5.3", "glm-5.4": "GLM-5.4"}
 EFFORTS = ("low", "high", "max")
 # Curto de propósito: rate limit persistente devolve 75 em ~45 s e o roteador entrega a outro worker.
 RETRY_DELAYS = (15, 30)
@@ -121,7 +121,7 @@ class Terminated(WorkerError):
 def canonical_model(value):
     if not isinstance(value, str):
         raise argparse.ArgumentTypeError("modelo inválido")
-    aliases = {"flash": MODELS[0], "glm-5.3": MODELS[1], "glm-5.3-flash": MODELS[0]}
+    aliases = {"flash": MODELS[0], "glm-5.3": MODELS[1], "glm-5.3-flash": MODELS[0], "glm-5.4": MODELS[2]}
     model = aliases.get(value.lower())
     if model is None:
         raise argparse.ArgumentTypeError("modelo inválido")
