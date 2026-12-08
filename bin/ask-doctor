@@ -22,6 +22,9 @@ echo "== ask-doctor: validando cadeia (modo: $([ "$FULL" -eq 1 ] && echo complet
 
 # --- 1. interfaces de que os wrappers dependem ---
 zcli="$HOME/.local/bin/zcode-cli"
+# mesmo binario do opencode-ask: v2 em pasta propria quando existir, senao o do PATH.
+_oc2="$HOME/.local/share/opencode-v2/bin/opencode"; [ -x "$_oc2" ] || _oc2="$(command -v opencode)"
+OC="${OPENCODE_ASK_BIN:-$_oc2}"
 codex exec --help 2>&1 | grep -q -- '-o,'                   && pass "codex exec: flag -o (saida em arquivo)"  || falha "codex exec: flag -o sumiu"
 codex exec --help 2>&1 | grep -q -- '--ephemeral'           && pass "codex exec: --ephemeral"                 || falha "codex exec: --ephemeral sumiu"
 codex exec --help 2>&1 | grep -q -- '--skip-git-repo-check' && pass "codex exec: --skip-git-repo-check"       || falha "codex exec: --skip-git-repo-check sumiu"
@@ -31,9 +34,9 @@ muse exec --help 2>&1 | grep -q -- '--json'                 && pass "muse exec: 
 muse exec --help 2>&1 | grep -q -- '--prompt-file'          && pass "muse exec: --prompt-file"                || falha "muse exec: --prompt-file sumiu"
 muse exec --help 2>&1 | grep -q -- '--approval-mode'        && pass "muse exec: --approval-mode"              || falha "muse exec: --approval-mode sumiu"
 muse exec --help 2>&1 | grep -q -- '--no-foreign-personal-context' && pass "muse exec: --no-foreign-personal-context" || falha "muse exec: --no-foreign-personal-context sumiu (muse-ask perde o isolamento de worker)"
-opencode run --help 2>&1 | grep -q -- '--format'          && pass "opencode run: --format json"             || falha "opencode run: --format sumiu (opencode-ask quebra)"
-opencode run --help 2>&1 | grep -q -- '--standalone'      && pass "opencode run: --standalone"              || falha "opencode run: --standalone sumiu (opencode-ask cairia no servico compartilhado, sem as travas)"
-strings "$(readlink -f "$(command -v opencode)")" 2>/dev/null | grep -c 'Blocked by configuration policy' >/dev/null \
+"$OC" run --help 2>&1 | grep -q -- '--format'          && pass "opencode run: --format json"             || falha "opencode run: --format sumiu (opencode-ask quebra)"
+"$OC" run --help 2>&1 | grep -q -- '--standalone'      && pass "opencode run: --standalone"              || falha "opencode run: --standalone sumiu (opencode-ask cairia no servico compartilhado, sem as travas)"
+strings "$(readlink -f "$OC")" 2>/dev/null | grep -c 'Blocked by configuration policy' >/dev/null \
   && pass "opencode: policies (trava do opencode-ask)" || falha "opencode: policies sumiram do binario — opencode-ask sem trava"
 # --- pontes locais (ZCode -> CLIs oficiais); fora do ar e AVISO, nao falha ---
 for _b in 10110:zcode:glm 10111:claude-code:claude 10112:chatgpt:gpt; do
@@ -101,7 +104,7 @@ fp claude    "$(command -v claude)"
 fp zcode-cli "$zcli"
 fp zcode-bin /usr/bin/zcode
 fp muse      "$(command -v muse)"
-fp opencode  "$(command -v opencode)"
+fp opencode  "$OC"
 if [ "$FAIL" -eq 0 ]; then
   _itens="$(wc -l < "$TMPKNOWN")"
   if mv -f "$TMPKNOWN" "$KNOWN" && [ -f "$KNOWN" ]; then

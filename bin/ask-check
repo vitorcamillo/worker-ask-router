@@ -41,7 +41,10 @@ chk claude    "$(command -v claude)"
 chk zcode-cli "$HOME/.local/bin/zcode-cli"
 chk zcode-bin /usr/bin/zcode
 chk muse      "$(command -v muse)"
-chk opencode  "$(command -v opencode)"
+# mesmo binario do opencode-ask: v2 em pasta propria quando existir, senao o do PATH.
+_oc2="$HOME/.local/share/opencode-v2/bin/opencode"; [ -x "$_oc2" ] || _oc2="$(command -v opencode)"
+OC="${OPENCODE_ASK_BIN:-$_oc2}"
+chk opencode  "$OC"
 [ "$drift" -eq 1 ] && CODE=2
 
 # --- 2. atualizacoes disponiveis (informativo; NAO instala) ---
