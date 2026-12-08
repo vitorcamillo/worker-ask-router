@@ -47,7 +47,9 @@ if [ "${ASK_PRESENTATION_ACTIVE:-}" != "1" ] && [ -f "$_ask_helper" ]; then
 fi
 set -uo pipefail
 
-OC="${OPENCODE_ASK_BIN:-$(command -v opencode)}"
+# v2 em pasta propria quando existir (o opencode do PATH pode ser o v1 do bridge remoto).
+_oc2="$HOME/.local/share/opencode-v2/bin/opencode"; [ -x "$_oc2" ] || _oc2="$(command -v opencode)"
+OC="${OPENCODE_ASK_BIN:-$_oc2}"
 
 # guarda anti-drift: binario mudou desde a ultima validacao do ask-doctor? (so avisa)
 _kf="$HOME/.local/state/ask-doctor/known-good.txt"
