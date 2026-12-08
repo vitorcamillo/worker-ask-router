@@ -505,5 +505,16 @@ def test_apps_reais_funcionam_sob_o_filtro(qa_shell, tmp_path, programa):
     }.get(programa) or ("timeout 90 %s --headless=new %s--disable-gpu --dump-dom 'data:text/html,<p>ok</p>' 2>/dev/null"
                    % (chrome, "--no-sandbox " if programa.endswith("no-sandbox") else ""))
     proc = _run(qa_shell, cmd, tmp_path)
+    if programa == "chrome" and proc.returncode == 134:
+        # Controle: mesmo qa-shell com qa-seccomp que só executa. Se o Chrome aborta igual sem o
+        # filtro, é o host que nega o sandbox dele; se só aborta com o filtro, o teste falha.
+        controle = tmp_path / "sem-filtro" / "qa-shell"
+        controle.parent.mkdir()
+        shutil.copy2(qa_shell, controle)
+        controle.with_name("qa-seccomp").write_text(
+            "import os, sys\nos.execvp(sys.argv[1], sys.argv[1:])\n", encoding="utf-8")
+        base = _run(controle, cmd.replace(" 2>/dev/null", ""), tmp_path)
+        if base.returncode == 134:
+            pytest.skip("Chrome com sandbox aborta neste host mesmo sem o filtro: %s" % base.stderr[-500:])
     esperado = {"node": "ECONNREFUSED", "git": "ok"}.get(programa, "<p>ok</p>")
     assert proc.returncode == 0 and esperado in proc.stdout, (proc.stdout, proc.stderr[-500:])
