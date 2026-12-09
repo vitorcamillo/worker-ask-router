@@ -1,0 +1,3 @@
+# A mesma pasta de trabalho e' usada no Linux e no Windows (dual boot).
+# Sem conversao de fim de linha: core.autocrlf do Git for Windows quebraria os scripts no Linux.
+* -text
