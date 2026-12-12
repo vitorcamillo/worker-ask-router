@@ -23,6 +23,10 @@ import time
 
 args = sys.argv[1:]
 
+if args == ["models"]:
+    print(os.environ.get("FAKE_OC_MODELS", ""))
+    sys.exit(0)
+
 
 def _oc_active():
     db = os.environ.get("FAKE_OC_DB")
@@ -177,6 +181,13 @@ class OpencodeAskTests(unittest.TestCase):
         self.env["FAKE_OC_AUTH_LOG"] = str(Path(self.tmp.name) / "auth.log")
         # Banco inexistente: rotacao de contas inativa nos testes antigos.
         self.env["OPENCODE_ASK_OC_DB"] = str(Path(self.tmp.name) / "oc-inexistente.db")
+        self.env["FAKE_OC_MODELS"] = "\n".join([
+            "opencode-go/deepseek-v4.1-flash", "opencode-go/gpt-6-luna",
+            "opencode-go/claude-haiku-5-5", "opencode-go/mimo-v2.6-flash",
+            "opencode-go/qwen3.8-flash", "opencode/deepseek-v4.1-flash-free",
+            "opencode-go/beam-free", "opencode-go/expensive", "opencode-go/extra",
+            "opencode-go/deepseek-v4-pro",
+        ])
         self.env["PATH"] = str(self.bindir) + os.pathsep + self.env.get("PATH", "")
         curl = self.bindir / "curl"
         curl.write_text("#!/bin/sh\\necho refused >&2\\nexit 1\\n")

@@ -2,6 +2,7 @@
 """Roteador CLI unico de workers (stdlib)."""
 
 import argparse
+import concurrent.futures
 import contextlib
 from datetime import datetime, timezone
 import fcntl
@@ -1364,6 +1365,63 @@ def muse_opted_out(cwd):
 
 _ORDEM_PADRAO = ("zcode", "muse", "opencode", "codex", "claude")
 
+# Padrao de cada harness: (modelo, esforco). None = o roteador nao passa a flag.
+_MODELOS_PADRAO = {
+    "zcode": ("glm-5.3-flash", "high"),
+    "muse": ("muse-spark-1.3-contributor", "high"),
+    # O wrapper aplica esse par quando os argumentos nao sao informados.
+    "codex": ("gpt-6-luna", "high"),
+    "claude": ("haiku", None),
+    "opencode": ("auto", "high"),
+}
+_ESFORCOS_VALIDOS = ("minimal", "low", "medium", "high", "xhigh", "max")
+_MODELO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_MODELO_WRAPPERS = {
+    "zcode": "zcode-worker",
+    "muse": "muse-ask",
+    "opencode": "opencode-ask",
+    "codex": "codex-ask",
+    "claude": "claude-ask",
+}
+_PROVEDORES_ESCOLHA = ("zcode", "muse", "codex", "claude")
+
+
+def _modelos_escolhidos():
+    """Escolhas validas do painel (chave "modelos" do ordem.json); nunca levanta."""
+    caminho = os.environ.get("WORKER_ASK_ORDEM") or os.path.expanduser("~/.config/worker-ask/ordem.json")
+    try:
+        with open(caminho, encoding="utf-8") as fh:
+            brutos = json.load(fh).get("modelos")
+    except Exception:
+        return {}
+    if not isinstance(brutos, dict):
+        return {}
+    escolhas = {}
+    for provedor, valor in brutos.items():
+        if provedor not in _PROVEDORES_ESCOLHA or not isinstance(valor, dict):
+            continue
+        modelo = valor.get("modelo")
+        if not isinstance(modelo, str) or not _MODELO_RE.match(modelo):
+            continue
+        esforco = valor.get("esforco")
+        if esforco is not None and (not isinstance(esforco, str) or esforco not in _ESFORCOS_VALIDOS):
+            continue
+        catalogo = {
+            "zcode": _catalogo_zcode,
+            "muse": _catalogo_muse,
+            "codex": _catalogo_codex,
+            "claude": _catalogo_claude,
+        }[provedor]()
+        item = next((item for item in catalogo.get("itens", [])
+                     if item.get("modelo") == modelo), None)
+        if (catalogo.get("erro") is not None or item is None
+                or (esforco is not None and esforco not in item.get("esforcos", []))):
+            print(f"worker-ask: escolha de {provedor} no ordem.json fora do catalogo; "
+                  "usando o padrao", file=sys.stderr)
+            continue
+        escolhas[provedor] = (modelo, esforco)
+    return escolhas
+
 
 def _ordem_provedores():
     """Ordem salva pelo painel (ordem.json, chave "provedores"); só vale se for uma
@@ -1414,23 +1472,201 @@ def wrapper_chain(orchestrator, allow_muse, mode, providers=None):
 
 def build_argv(name, path, mode, cwd):
     cwd_abs = os.path.abspath(cwd)
+    escolhas = _modelos_escolhidos()
     if name in ("zcode-worker", ZCODE_PAGO):
         m = "edit" if mode == "write" else "plan"
-        return [path, "--mode", m, "--model", "glm-5.3-flash", "--effort", "high", "--cwd", cwd_abs,
+        # O degrau pago nunca usa a escolha do painel: fica sempre no padrao.
+        modelo, esforco = _MODELOS_PADRAO["zcode"]
+        if name == "zcode-worker":
+            modelo, esforco = escolhas.get("zcode", _MODELOS_PADRAO["zcode"])
+        return [path, "--mode", m, "--model", modelo, "--effort", esforco or "high", "--cwd", cwd_abs,
                 "--queue-timeout", f"{_zcode_queue_timeout():g}"]
     if name == "muse-ask":
-        return [path, "--mode", mode, "--model", "muse-spark-1.3-contributor", "--effort", "high", "--cwd", cwd_abs]
+        modelo, esforco = escolhas.get("muse", _MODELOS_PADRAO["muse"])
+        return [path, "--mode", mode, "--model", modelo, "--effort", esforco or "high", "--cwd", cwd_abs]
     if name == "opencode-ask":
-        return [path, "--mode", mode, "--model", "auto", "--effort", "high", "--cwd", cwd_abs]
+        modelo, esforco = _MODELOS_PADRAO["opencode"]
+        return [path, "--mode", mode, "--model", modelo, "--effort", esforco, "--cwd", cwd_abs]
     if name == "codex-terra":
         m = "write" if mode == "write" else "plan"
         return [path, "--mode", m, "--model", "gpt-6.1-terra", "--effort", "medium", "--cwd", cwd_abs]
     if name == "codex-ask":
         m = "write" if mode == "write" else "plan"
-        return [path, "--mode", m, "--cwd", cwd_abs]
+        argv = [path, "--mode", m, "--cwd", cwd_abs]
+        if "codex" in escolhas:
+            modelo, esforco = escolhas["codex"]
+            argv += ["--model", modelo]
+            if esforco is not None:
+                argv += ["--effort", esforco]
+        return argv
     if name == "claude-ask":
-        return [path, "--mode", mode, "--model", "haiku", "--cwd", cwd_abs]
+        argv = [path, "--mode", mode, "--model", "haiku", "--cwd", cwd_abs]
+        if "claude" in escolhas:
+            modelo, esforco = escolhas["claude"]
+            argv = [path, "--mode", mode, "--model", modelo]
+            if esforco is not None:
+                argv += ["--effort", esforco]
+            argv += ["--cwd", cwd_abs]
+        return argv
     return [path, "--cwd", cwd_abs]
+
+
+def _catalogo_indisponivel():
+    return {"itens": [], "erro": "indisponivel"}
+
+
+def _parse_catalogo_zcode(saida):
+    itens = {}
+    for linha in saida.splitlines():
+        partes = linha.split()
+        if len(partes) != 2 or not partes[1].startswith("effort="):
+            continue
+        esforco = partes[1][len("effort="):]
+        modelo = partes[0].lower()
+        if esforco not in _ESFORCOS_VALIDOS or not _MODELO_RE.match(modelo):
+            continue
+        item = itens.setdefault(modelo, {"modelo": modelo, "esforcos": [], "nota": ""})
+        item["esforcos"].append(esforco)
+    return {"itens": list(itens.values()), "erro": None}
+
+
+def _parse_catalogo_muse(saida):
+    itens = []
+    for linha in saida.splitlines():
+        partes = linha.split()
+        if len(partes) < 2 or not _MODELO_RE.match(partes[0]):
+            continue
+        esforcos = partes[1].split("|")
+        if not esforcos or any(e not in _ESFORCOS_VALIDOS for e in esforcos):
+            continue
+        resto = linha.split(None, 2)
+        nota = resto[2].strip() if len(resto) > 2 else ""
+        itens.append({"modelo": partes[0], "esforcos": esforcos, "nota": nota})
+    return {"itens": itens, "erro": None}
+
+
+def _parse_catalogo_opencode(saida):
+    itens = []
+    for linha in saida.splitlines():
+        partes = linha.split()
+        if not partes or "/" not in partes[0]:
+            continue
+        itens.append({"modelo": partes[0], "esforcos": [], "nota": " ".join(partes[1:])})
+    return {"itens": itens, "erro": None}
+
+
+def _list_models_output(provedor, timeout):
+    """Saida de `wrapper --list-models`; None em qualquer falha ou saida vazia."""
+    path = shutil.which(_MODELO_WRAPPERS[provedor])
+    if path is None:
+        return None
+    try:
+        proc = subprocess.run([path, "--list-models"], capture_output=True, timeout=timeout)
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    saida = proc.stdout.decode("utf-8", "replace")
+    return saida if saida.strip() else None
+
+
+def _catalogo_zcode():
+    saida = _list_models_output("zcode", 20)
+    return _catalogo_indisponivel() if saida is None else _parse_catalogo_zcode(saida)
+
+
+def _catalogo_muse():
+    saida = _list_models_output("muse", 20)
+    return _catalogo_indisponivel() if saida is None else _parse_catalogo_muse(saida)
+
+
+def _catalogo_opencode():
+    saida = _list_models_output("opencode", 90)
+    return _catalogo_indisponivel() if saida is None else _parse_catalogo_opencode(saida)
+
+
+_ESFORCOS_CODEX = ("low", "medium", "high", "xhigh")
+
+
+def _catalogo_codex():
+    caminho = (os.environ.get("WORKER_ASK_CODEX_MODELS")
+               or os.path.expanduser("~/.codex/models_cache.json"))
+    try:
+        with open(caminho, encoding="utf-8") as fh:
+            dados = json.load(fh)
+    except Exception:
+        return _catalogo_indisponivel()
+    modelos = dados.get("models") if isinstance(dados, dict) else None
+    if not isinstance(modelos, list):
+        return _catalogo_indisponivel()
+    itens = []
+    for item in modelos:
+        if not isinstance(item, dict) or item.get("visibility") != "list":
+            continue
+        modelo = item.get("slug")
+        if not isinstance(modelo, str) or not modelo:
+            continue
+        esforcos = []
+        niveis = item.get("supported_reasoning_levels")
+        if isinstance(niveis, list):
+            for nivel in niveis:
+                if not isinstance(nivel, dict):
+                    continue
+                esforco = nivel.get("effort")
+                # So o que o codex-ask aceita: o cache do Codex lista "max", que ele recusa.
+                if esforco in _ESFORCOS_CODEX and esforco not in esforcos:
+                    esforcos.append(esforco)
+        nota = item.get("display_name")
+        itens.append({"modelo": modelo, "esforcos": esforcos,
+                      "nota": nota if isinstance(nota, str) else ""})
+    return {"itens": itens, "erro": None}
+
+
+def _catalogo_claude():
+    esforcos = ["low", "medium", "high", "xhigh", "max"]
+    itens = [{"modelo": modelo, "esforcos": list(esforcos), "nota": ""}
+             for modelo in ("haiku", "sonnet", "opus", "fable")]
+    return {"itens": itens, "erro": None}
+
+
+def _catalogo():
+    funcoes = {"zcode": _catalogo_zcode, "muse": _catalogo_muse,
+               "opencode": _catalogo_opencode, "codex": _catalogo_codex,
+               "claude": _catalogo_claude}
+    saida = {}
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(funcoes)) as executor:
+            futuros = {nome: executor.submit(fn) for nome, fn in funcoes.items()}
+            for nome, futuro in futuros.items():
+                try:
+                    saida[nome] = futuro.result()
+                except Exception:
+                    saida[nome] = _catalogo_indisponivel()
+    except Exception:
+        for nome in funcoes:
+            saida.setdefault(nome, _catalogo_indisponivel())
+    return saida
+
+
+def _modelos_painel(com_catalogo=False):
+    escolhas = _modelos_escolhidos()
+    saida = {"schema": 1, "provedores": {}}
+    for provedor in ("zcode", "muse", "opencode", "codex", "claude"):
+        modelo_padrao, esforco_padrao = _MODELOS_PADRAO[provedor]
+        modelo, esforco = escolhas.get(provedor, (modelo_padrao, esforco_padrao))
+        if provedor in ("zcode", "muse") and esforco is None:
+            # Mesmo efetivo que build_argv: esforco ausente vira high.
+            esforco = "high"
+        saida["provedores"][provedor] = {
+            "wrapper": _MODELO_WRAPPERS[provedor],
+            "modelo": modelo,
+            "esforco": esforco,
+            "padrao": {"modelo": modelo_padrao, "esforco": esforco_padrao},
+            "escolhido": provedor in escolhas,
+        }
+    if com_catalogo:
+        saida["catalogo"] = _catalogo()
+    return saida
 
 
 def _iso_deps(wi):
@@ -1668,6 +1904,10 @@ def _main_impl(argv=None):
     parser.add_argument("--task-id", help="identifica a fatia; grava task_id no runs.jsonl e habilita o orcamento de relancamentos")
     parser.add_argument("--mark-redo", metavar="ID", help="registra evento redo para a task_id informada e sai")
     parser.add_argument("--stats", action="store_true", help="imprime resumo JSON dos runs.jsonl e sai")
+    parser.add_argument("--modelos", action="store_true",
+                        help="imprime modelo/esforco efetivos por provedor e sai")
+    parser.add_argument("--catalogo", action="store_true",
+                        help="com --modelos, inclui o catalogo de cada harness")
     parser.add_argument("--retry-exhausted", action="store_true")
     parser.add_argument("--allowed-file", action="append", default=[])
     parser.add_argument("--log", help="grava stdout+stderr e a linha final exit=N neste arquivo")
@@ -1772,6 +2012,14 @@ def _main_impl(argv=None):
         stats_text = json.dumps(_stats_summary(), ensure_ascii=False) + "\n"
         sys.stdout.write(stats_text)
         if not _log_write(stats_text.encode("utf-8", "replace")):
+            _note_log_failure()
+            sys.exit(1)
+        sys.exit(0)
+
+    if args.modelos:
+        modelos_text = json.dumps(_modelos_painel(com_catalogo=args.catalogo), ensure_ascii=False) + "\n"
+        sys.stdout.write(modelos_text)
+        if not _log_write(modelos_text.encode("utf-8", "replace")):
             _note_log_failure()
             sys.exit(1)
         sys.exit(0)
