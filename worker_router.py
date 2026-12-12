@@ -1386,8 +1386,14 @@ _MODELO_WRAPPERS = {
 _PROVEDORES_ESCOLHA = ("zcode", "muse", "codex", "claude")
 
 
-def _modelos_escolhidos():
-    """Escolhas validas do painel (chave "modelos" do ordem.json); nunca levanta."""
+_WRAPPER_PROVEDOR = {"zcode-worker": "zcode", "muse-ask": "muse",
+                     "codex-ask": "codex", "claude-ask": "claude"}
+
+
+def _modelos_escolhidos(so=None):
+    """Escolhas validas do painel (chave "modelos" do ordem.json); nunca levanta.
+
+    `so` limita a validacao (e a consulta ao catalogo) a esses provedores."""
     caminho = os.environ.get("WORKER_ASK_ORDEM") or os.path.expanduser("~/.config/worker-ask/ordem.json")
     try:
         with open(caminho, encoding="utf-8") as fh:
@@ -1399,6 +1405,8 @@ def _modelos_escolhidos():
     escolhas = {}
     for provedor, valor in brutos.items():
         if provedor not in _PROVEDORES_ESCOLHA or not isinstance(valor, dict):
+            continue
+        if so is not None and provedor not in so:
             continue
         modelo = valor.get("modelo")
         if not isinstance(modelo, str) or not _MODELO_RE.match(modelo):
@@ -1414,8 +1422,10 @@ def _modelos_escolhidos():
         }[provedor]()
         item = next((item for item in catalogo.get("itens", [])
                      if item.get("modelo") == modelo), None)
+        # Esforco omitido vale o que o wrapper vai usar; ele tambem precisa existir.
+        efetivo = esforco or _MODELOS_PADRAO[provedor][1]
         if (catalogo.get("erro") is not None or item is None
-                or (esforco is not None and esforco not in item.get("esforcos", []))):
+                or (efetivo is not None and efetivo not in item.get("esforcos", []))):
             print(f"worker-ask: escolha de {provedor} no ordem.json fora do catalogo; "
                   "usando o padrao", file=sys.stderr)
             continue
@@ -1472,7 +1482,9 @@ def wrapper_chain(orchestrator, allow_muse, mode, providers=None):
 
 def build_argv(name, path, mode, cwd):
     cwd_abs = os.path.abspath(cwd)
-    escolhas = _modelos_escolhidos()
+    # So o provedor deste degrau: nao consulta catalogo de quem nao vai rodar.
+    provedor = _WRAPPER_PROVEDOR.get(name)
+    escolhas = _modelos_escolhidos((provedor,)) if provedor else {}
     if name in ("zcode-worker", ZCODE_PAGO):
         m = "edit" if mode == "write" else "plan"
         # O degrau pago nunca usa a escolha do painel: fica sempre no padrao.
@@ -1654,9 +1666,9 @@ def _modelos_painel(com_catalogo=False):
     for provedor in ("zcode", "muse", "opencode", "codex", "claude"):
         modelo_padrao, esforco_padrao = _MODELOS_PADRAO[provedor]
         modelo, esforco = escolhas.get(provedor, (modelo_padrao, esforco_padrao))
-        if provedor in ("zcode", "muse") and esforco is None:
-            # Mesmo efetivo que build_argv: esforco ausente vira high.
-            esforco = "high"
+        if esforco is None:
+            # Mesmo efetivo do wrapper: esforco ausente vira o padrao do provedor.
+            esforco = esforco_padrao
         saida["provedores"][provedor] = {
             "wrapper": _MODELO_WRAPPERS[provedor],
             "modelo": modelo,
@@ -2263,6 +2275,8 @@ def _main_impl(argv=None):
         exec_cwd = attempt["cwd"] if attempt is not None else cwd
         exec_prompt = attempt["prompt"] if attempt is not None else prompt_bytes
 
+        # Antes do orcamento: montar o argv pode consultar o catalogo do provedor.
+        argv_list = build_argv(name, path, args.mode, exec_cwd)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             _exit_timeout("erro: timeout total esgotado", detail="prazo total esgotado")
@@ -2270,8 +2284,6 @@ def _main_impl(argv=None):
         # tempo de execucao da fatia, so o prazo total.
         queue_extra = _zcode_queue_timeout() if name in ("zcode-worker", ZCODE_PAGO) else 0.0
         budget = min(args.step_timeout + queue_extra, remaining)
-
-        argv_list = build_argv(name, path, args.mode, exec_cwd)
         model = argv_list[argv_list.index("--model") + 1] if "--model" in argv_list else None
         _emit_executor_start(name, args.mode, model)
         try:

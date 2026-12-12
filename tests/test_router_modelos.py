@@ -323,3 +323,34 @@ def test_catalogo_indisponivel_ignora_escolha_com_aviso(tmp_path, monkeypatch, c
     assert wr._modelos_escolhidos() == {}
     assert "escolha de zcode" in capsys.readouterr().err
     assert _valor(_argv("zcode-worker"), "--model") == wr._MODELOS_PADRAO["zcode"][0]
+
+
+def test_esforco_omitido_e_validado_pelo_efetivo(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(wr, "_catalogo_muse", lambda: {"itens": [
+        {"modelo": "muse-leve", "esforcos": ["low"]}], "erro": None})
+    _ordem(tmp_path, monkeypatch, {"modelos": {"muse": {"modelo": "muse-leve"}}})
+    assert wr._modelos_escolhidos() == {}
+    assert "escolha de muse" in capsys.readouterr().err
+    assert _valor(_argv("muse-ask"), "--model") == wr._MODELOS_PADRAO["muse"][0]
+
+
+def test_codex_sem_esforco_informa_o_efetivo(tmp_path, monkeypatch):
+    _catalogos_escolha(monkeypatch)
+    _ordem(tmp_path, monkeypatch, {"modelos": {"codex": {"modelo": "gpt-6.1-terra"}}})
+    codex = wr._modelos_painel()["provedores"]["codex"]
+    assert (codex["modelo"], codex["esforco"], codex["escolhido"]) == ("gpt-6.1-terra", "high", True)
+
+
+def test_argv_so_consulta_catalogo_do_proprio_provedor(tmp_path, monkeypatch):
+    _catalogos_escolha(monkeypatch)
+
+    def proibido():
+        raise AssertionError("catalogo de outro provedor consultado")
+    monkeypatch.setattr(wr, "_catalogo_muse", proibido)
+    monkeypatch.setattr(wr, "_catalogo_codex", proibido)
+    _ordem(tmp_path, monkeypatch, {"modelos": {
+        "zcode": {"modelo": "glm-5.4", "esforco": "low"},
+        "muse": {"modelo": "muse-spark-1.4", "esforco": "medium"},
+        "codex": {"modelo": "gpt-6.1-terra", "esforco": "low"}}})
+    assert _valor(_argv("zcode-worker"), "--model") == "glm-5.4"
+    assert _valor(_argv("opencode-ask"), "--model") == "auto"
