@@ -37,9 +37,9 @@ class FakeStore {
 
 // Forma mínima do bundle 4.x: as marcas de NATIVE_BUSINESS, rejeição e resolver.
 const LOGIN_FN = "async function Lgn(e,t,n){try{n?.throwIfAborted();let o=await Req(e,`${ORIG}/api/auth/z/login`,{method:\"POST\",token:t});return o}catch{n?.throwIfAborted()}throw new Error(\"project_token_login_failed\")}";
-const CLIENT = "const n={invalidate:async()=>{}}; function ekt(e){let n=new Vve({request:(i,a)=>Req(e.httpClient,i,a),observe:e.observe,locationStore:e.locationStore});" +
-  "return (i)=>run(()=>n.resolve({origin:i.family===\"zai\"?ORIG:other(env),family:i.family,loginToken:i.accessToken,accountId:i.family}))}";
-const REJECTION = "async function retry(){const v={business:{token:'synthetic-business'}};if(n.wasRejected&&n.wasRejected(v.business)){n.invalidate(v.business)}}";
+const CLIENT = "const n={resolve:(_input,request)=>request(),invalidate:async()=>{},wasRejected:()=>true}; function ekt(e){let c=new Vve({request:(i,a)=>Req(e.httpClient,i,a),observe:e.observe,locationStore:e.locationStore});" +
+  "return (i)=>run(()=>c.resolve({origin:i.family===\"zai\"?ORIG:other(env),family:i.family,loginToken:i.accessToken,accountId:i.family}))}";
+const REJECTION = "async function retry(token,e){const v={business:{token}};if(n.wasRejected&&n.wasRejected(v.business)){n.invalidate(v.business)}}";
 const MARK = "const KEY=\"project-key-location:v1:\";";
 const SYNTH = [MARK, LOGIN_FN, CLIENT, REJECTION].join("\n");
 
@@ -62,8 +62,8 @@ function loadPatched(source, { exchange, helper = auth }) {
     },
   };
   globalThis.__zcodeAuthSessionCandidate = helper;
-  const factory = new Function(...Object.keys(sandbox), `${source}\nreturn ekt;`);
-  return { ekt: factory(...Object.values(sandbox)), seen };
+  const factory = new Function(...Object.keys(sandbox), `${source}\nreturn { ekt, retry };`);
+  return { ...factory(...Object.values(sandbox)), seen };
 }
 
 test("businessToken4x usa o business do cache sem nova troca", async () => {
@@ -121,16 +121,25 @@ test("businessToken4x devolve o próprio token com resposta vazia ou token vazio
   assert.equal(await auth.businessToken4x("", new FakeStore(), async () => BUSINESS), "");
 });
 
-test("business4x troca o token zai pelo business e preserva outras famílias", async () => {
+test("business4x rejeita pelo bundle, invalida por CAS e troca novamente", async () => {
   const patched = launcher.business4x(SYNTH);
   assert.equal(typeof patched, "string");
   assert.match(patched, /invalidateBusinessByToken\(v\.business\.token,e\.locationStore\)/);
-  const { ekt, seen } = loadPatched(patched, { exchange: () => BUSINESS });
-  const resolve = ekt({ httpClient: {}, locationStore: new FakeStore() });
-  assert.equal(await resolve({ family: "zai", accessToken: OAUTH }), BUSINESS);
+  const store = new FakeStore();
+  let calls = 0;
+  const { ekt, retry, seen } = loadPatched(patched, {
+    exchange: () => `${BUSINESS}-${++calls}`,
+  });
+  const resolve = ekt({ httpClient: {}, locationStore: store });
+  assert.equal(await resolve({ family: "zai", accessToken: OAUTH }), `${BUSINESS}-1`);
   assert.deepEqual(seen.logins, [OAUTH]);
+  await retry(`${BUSINESS}-1`, { locationStore: store });
+  assert.equal(store.values.has(auth.STORAGE_KEY), false);
+  assert.equal(await resolve({ family: "zai", accessToken: OAUTH }), `${BUSINESS}-2`);
+  assert.deepEqual(seen.logins, [OAUTH, OAUTH]);
+  assert.equal(calls, 2);
   assert.equal(await resolve({ family: "bigmodel", accessToken: "synthetic-other" }), "synthetic-other");
-  assert.deepEqual(seen.logins, [OAUTH]);
+  assert.deepEqual(seen.logins, [OAUTH, OAUTH]);
 });
 
 test("business4x mantém o token nativo quando a troca é recusada", async () => {
