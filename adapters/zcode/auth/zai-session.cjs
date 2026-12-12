@@ -240,18 +240,32 @@ async function invalidateBusinessByToken(businessToken, locationStore) {
 // Bundle 4.x: o resolver nativo usa o token guardado como business token, sem renovar.
 // Na base do worker esse token é o oauth e o business vive no cache acima. Devolve o
 // business do cache (ou de uma troca nova); se a troca falhar, o token já é business
-// (login feito pelo próprio 4.x) e segue o caminho nativo com ele.
+// (login feito pelo próprio 4.x) e segue o caminho nativo com ele. Falha de armazenamento
+// não é recusa: propaga (business_session_storage_failed) em vez de descartar a troca.
 async function businessToken4x(token, locationStore, login) {
+  if (typeof token !== "string" || token.trim() === "") return token;
+  let refused = false;
+  let response;
   try {
-    const response = await persistedBusiness(token, locationStore, async () => {
-      const business = await login(token);
+    response = await persistedBusiness(token, locationStore, async () => {
+      let business;
+      try {
+        business = await login(token);
+      } catch {
+        business = null;
+      }
+      if (typeof business !== "string" || business.trim() === "") {
+        refused = true;
+        throw safeError("project_token_login_failed");
+      }
       return { code: 0, data: { access_token: business } };
     });
-    const value = response?.data?.access_token;
-    return typeof value === "string" && value.trim() !== "" ? value : token;
-  } catch {
-    return token;
+  } catch (error) {
+    if (refused) return token;
+    throw error;
   }
+  const value = response?.data?.access_token;
+  return typeof value === "string" && value.trim() !== "" ? value : token;
 }
 
 module.exports = {

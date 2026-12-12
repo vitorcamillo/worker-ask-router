@@ -137,3 +137,15 @@ test("patchSource não aplica o patch 4.x em bundle sem as marcas nativas", () =
   assert.ok(!patched.includes("businessToken4x"));
   assert.ok(patched.includes("loginToken:i.accessToken,"));
 });
+
+test("businessToken4x propaga falha de armazenamento depois de troca bem-sucedida", async () => {
+  const store = new FakeStore();
+  store.saveIfValue = async () => {
+    throw new Error("disk full");
+  };
+  await assert.rejects(auth.businessToken4x(OAUTH, store, async () => BUSINESS), /business_session_storage_failed/);
+});
+
+test("bundle 4.x sem função de login falha fechado como launcher incompatível", () => {
+  assert.throws(() => launcher.patchSource([MARK, CLIENT].join("\n")), /^Error: auth launcher patch drift: business request$/);
+});
