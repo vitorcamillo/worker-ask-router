@@ -1369,7 +1369,8 @@ _ORDEM_PADRAO = ("zcode", "muse", "opencode", "codex", "claude")
 _MODELOS_PADRAO = {
     "zcode": ("glm-5.3-flash", "high"),
     "muse": ("muse-spark-1.3-contributor", "high"),
-    "codex": (None, None),
+    # O wrapper aplica esse par quando os argumentos nao sao informados.
+    "codex": ("gpt-6-luna", "high"),
     "claude": ("haiku", None),
     "opencode": ("auto", "high"),
 }
@@ -1404,6 +1405,19 @@ def _modelos_escolhidos():
             continue
         esforco = valor.get("esforco")
         if esforco is not None and (not isinstance(esforco, str) or esforco not in _ESFORCOS_VALIDOS):
+            continue
+        catalogo = {
+            "zcode": _catalogo_zcode,
+            "muse": _catalogo_muse,
+            "codex": _catalogo_codex,
+            "claude": _catalogo_claude,
+        }[provedor]()
+        item = next((item for item in catalogo.get("itens", [])
+                     if item.get("modelo") == modelo), None)
+        if (catalogo.get("erro") is not None or item is None
+                or (esforco is not None and esforco not in item.get("esforcos", []))):
+            print(f"worker-ask: escolha de {provedor} no ordem.json fora do catalogo; "
+                  "usando o padrao", file=sys.stderr)
             continue
         escolhas[provedor] = (modelo, esforco)
     return escolhas
@@ -1571,6 +1585,9 @@ def _catalogo_opencode():
     return _catalogo_indisponivel() if saida is None else _parse_catalogo_opencode(saida)
 
 
+_ESFORCOS_CODEX = ("low", "medium", "high", "xhigh")
+
+
 def _catalogo_codex():
     caminho = (os.environ.get("WORKER_ASK_CODEX_MODELS")
                or os.path.expanduser("~/.codex/models_cache.json"))
@@ -1596,7 +1613,8 @@ def _catalogo_codex():
                 if not isinstance(nivel, dict):
                     continue
                 esforco = nivel.get("effort")
-                if esforco in _ESFORCOS_VALIDOS and esforco not in esforcos:
+                # So o que o codex-ask aceita: o cache do Codex lista "max", que ele recusa.
+                if esforco in _ESFORCOS_CODEX and esforco not in esforcos:
                     esforcos.append(esforco)
         nota = item.get("display_name")
         itens.append({"modelo": modelo, "esforcos": esforcos,

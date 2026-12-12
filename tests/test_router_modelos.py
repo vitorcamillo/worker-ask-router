@@ -28,6 +28,18 @@ def _valor(argv, flag):
     return argv[argv.index(flag) + 1]
 
 
+def _catalogos_escolha(monkeypatch):
+    monkeypatch.setattr(wr, "_catalogo_zcode", lambda: {"itens": [
+        {"modelo": "glm-5.4", "esforcos": ["low", "high"]}], "erro": None})
+    monkeypatch.setattr(wr, "_catalogo_muse", lambda: {"itens": [
+        {"modelo": "muse-spark-1.4", "esforcos": ["medium", "high"]}], "erro": None})
+    monkeypatch.setattr(wr, "_catalogo_codex", lambda: {"itens": [
+        {"modelo": "gpt-6.1-terra", "esforcos": ["low", "medium", "high"]}], "erro": None})
+    monkeypatch.setattr(wr, "_catalogo_claude", lambda: {"itens": [
+        {"modelo": "sonnet", "esforcos": ["high"]},
+        {"modelo": "opus", "esforcos": ["low", "high"]}], "erro": None})
+
+
 def test_sem_arquivo_argv_identico_ao_atual(tmp_path, monkeypatch):
     monkeypatch.setenv("WORKER_ASK_ORDEM", str(tmp_path / "nao-existe.json"))
     esperado = {
@@ -65,6 +77,7 @@ def test_sem_chave_modelos_argv_identico_ao_atual(tmp_path, monkeypatch):
 
 
 def test_escolhas_validas_aplicadas(tmp_path, monkeypatch):
+    _catalogos_escolha(monkeypatch)
     _ordem(tmp_path, monkeypatch, {"modelos": {
         "zcode": {"modelo": "glm-5.4", "esforco": "low"},
         "muse": {"modelo": "muse-spark-1.4", "esforco": "medium"},
@@ -82,6 +95,7 @@ def test_escolhas_validas_aplicadas(tmp_path, monkeypatch):
 
 
 def test_zcode_pago_nunca_usa_escolha(tmp_path, monkeypatch):
+    _catalogos_escolha(monkeypatch)
     _ordem(tmp_path, monkeypatch, {"modelos": {
         "zcode": {"modelo": "glm-5.4", "esforco": "low"},
     }})
@@ -102,6 +116,7 @@ def test_zcode_pago_nunca_usa_escolha(tmp_path, monkeypatch):
     ["muse-ok"],
 ])
 def test_entrada_invalida_ignorada_sem_afetar_validas(tmp_path, monkeypatch, valor):
+    _catalogos_escolha(monkeypatch)
     _ordem(tmp_path, monkeypatch, {"modelos": {
         "zcode": {"modelo": "glm-5.4", "esforco": "low"},
         "muse": valor,
@@ -109,6 +124,24 @@ def test_entrada_invalida_ignorada_sem_afetar_validas(tmp_path, monkeypatch, val
     assert _valor(_argv("zcode-worker"), "--model") == "glm-5.4"
     assert _valor(_argv("muse-ask"), "--model") == "muse-spark-1.3-contributor"
     assert _valor(_argv("muse-ask"), "--effort") == "high"
+
+
+@pytest.mark.parametrize("provedor,modelo,esforco", [
+    ("zcode", "glm-5.4", "medium"),
+    ("codex", "gpt-6.1-terra", "max"),
+    ("codex", "modelo-inexistente", "high"),
+])
+def test_modelo_ou_esforco_fora_do_catalogo_cai_no_padrao(
+        tmp_path, monkeypatch, capsys, provedor, modelo, esforco):
+    _catalogos_escolha(monkeypatch)
+    _ordem(tmp_path, monkeypatch, {"modelos": {
+        provedor: {"modelo": modelo, "esforco": esforco},
+    }})
+    assert wr._modelos_escolhidos() == {}
+    assert f"escolha de {provedor}" in capsys.readouterr().err
+    painel = wr._modelos_painel()
+    assert painel["provedores"][provedor]["modelo"] == wr._MODELOS_PADRAO[provedor][0]
+    assert painel["provedores"][provedor]["esforco"] == wr._MODELOS_PADRAO[provedor][1]
 
 
 def test_provedor_desconhecido_ignorado(tmp_path, monkeypatch):
@@ -128,6 +161,7 @@ def test_modelos_nao_dict_vira_vazio(tmp_path, monkeypatch):
 
 
 def test_modelos_flag_json_sem_catalogo(tmp_path, monkeypatch, capsys):
+    _catalogos_escolha(monkeypatch)
     _ordem(tmp_path, monkeypatch, {"modelos": {
         "zcode": {"modelo": "glm-5.4", "esforco": "high"},
         "muse": {"modelo": "muse-spark-1.4"},
@@ -148,7 +182,10 @@ def test_modelos_flag_json_sem_catalogo(tmp_path, monkeypatch, capsys):
     assert zcode["wrapper"] == "zcode-worker"
     assert dados["provedores"]["muse"]["modelo"] == "muse-spark-1.4"
     assert dados["provedores"]["muse"]["esforco"] == "high"
-    assert dados["provedores"]["codex"]["modelo"] is None
+    assert dados["provedores"]["codex"]["modelo"] == "gpt-6-luna"
+    assert dados["provedores"]["codex"]["esforco"] == "high"
+    assert dados["provedores"]["codex"]["padrao"] == {
+        "modelo": "gpt-6-luna", "esforco": "high"}
     assert dados["provedores"]["codex"]["escolhido"] is False
     assert dados["provedores"]["claude"]["modelo"] == "haiku"
 
@@ -208,7 +245,7 @@ def test_catalogo_codex_le_arquivo(tmp_path, monkeypatch):
     caminho.write_text(json.dumps({"models": [
         {"slug": "gpt-6.1-terra", "visibility": "list", "display_name": "Terra",
          "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"},
-                                         {"effort": "turbo"}]},
+                                         {"effort": "turbo"}, {"effort": "max"}]},
         {"slug": "oculto", "visibility": "hidden", "display_name": "X",
          "supported_reasoning_levels": [{"effort": "low"}]},
     ]}), encoding="utf-8")
@@ -278,3 +315,11 @@ def test_catalogo_claude_fixo():
     assert dados["erro"] is None
     assert [item["modelo"] for item in dados["itens"]] == ["haiku", "sonnet", "opus", "fable"]
     assert dados["itens"][0]["esforcos"] == ["low", "medium", "high", "xhigh", "max"]
+
+
+def test_catalogo_indisponivel_ignora_escolha_com_aviso(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(wr, "_catalogo_zcode", wr._catalogo_indisponivel)
+    _ordem(tmp_path, monkeypatch, {"modelos": {"zcode": {"modelo": "glm-5.4", "esforco": "high"}}})
+    assert wr._modelos_escolhidos() == {}
+    assert "escolha de zcode" in capsys.readouterr().err
+    assert _valor(_argv("zcode-worker"), "--model") == wr._MODELOS_PADRAO["zcode"][0]

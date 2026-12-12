@@ -215,6 +215,17 @@ for item in ordem:
 print("\n".join(resolvidos))
 PY_EOF
 )
+    # So consulta o catalogo quando ha lista salva: modelo fora dele invalida a lista inteira.
+    if [ "${#_reord[@]}" -gt 0 ]; then
+      _catalogo_oc="$(timeout 60 "$OC" models 2>/dev/null)"
+      for _m in "${_reord[@]}"; do
+        if ! grep -qxF -- "$_m" <<<"$_catalogo_oc"; then
+          echo "opencode-ask: $_m fora do catalogo; usando a cadeia padrao" >&2
+          _reord=()
+          break
+        fi
+      done
+    fi
     if [ "${#_reord[@]}" -gt 0 ]; then
       catalogo_precos >/dev/null
       _permitidos=()
@@ -228,6 +239,9 @@ PY_EOF
       if [ "${#_permitidos[@]}" -gt 0 ]; then
         model="${_permitidos[0]}"
         fallbacks=("${_permitidos[@]:1}")
+      else
+        echo "opencode-ask: nenhum modelo escolhido esta permitido pela politica" >&2
+        exit 75
       fi
     fi
   fi

@@ -61,6 +61,7 @@ class OpencodeCadeiaTests(unittest.TestCase):
     def test_listas_invalidas_usa_cadeia_padrao(self):
         invalidas = [
             ["desconhecido"],
+            ["opencode/inexistente-free"],
             ["deepseek-v4.1-flash", "deepseek-v4.1-flash"],
             [],
             ["deepseek-v4.1-flash"] * 13,
@@ -93,6 +94,15 @@ class OpencodeCadeiaTests(unittest.TestCase):
             "opencode-ask: opencode-go/expensive bloqueado pela politica; fora da cadeia",
             resultado.stderr,
         )
+
+    def test_lista_totalmente_bloqueada_nao_cai_na_cadeia_padrao(self):
+        ordem = ["opencode-go/expensive"]
+        resultado = self._run(
+            ["--cwd", str(self.home), "--mode", "plan", "task"],
+            env_extra={"WORKER_ASK_ORDEM": self._ordem(ordem)},
+        )
+        self.assertEqual(resultado.returncode, 75, (resultado.returncode, resultado.stderr))
+        self.assertEqual(self._logged(), [])
 
 
 if __name__ == "__main__":
