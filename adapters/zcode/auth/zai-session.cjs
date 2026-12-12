@@ -6,6 +6,7 @@ const STORAGE_KEY = "zcode-candidate:zai-business-session:v1";
 const CACHE_SKEW_MS = 120_000;
 const MAX_SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 const CONSERVATIVE_SESSION_MS = 7 * 24 * 60 * 60 * 1000;
+const BUSINESS_LOGIN_REFUSED = Symbol("business-login-refused");
 
 const pendingByStore = new WeakMap();
 const pendingWithoutStore = new Map();
@@ -244,7 +245,6 @@ async function invalidateBusinessByToken(businessToken, locationStore) {
 // não é recusa: propaga (business_session_storage_failed) em vez de descartar a troca.
 async function businessToken4x(token, locationStore, login) {
   if (typeof token !== "string" || token.trim() === "") return token;
-  let refused = false;
   let response;
   try {
     response = await persistedBusiness(token, locationStore, async () => {
@@ -255,13 +255,14 @@ async function businessToken4x(token, locationStore, login) {
         business = null;
       }
       if (typeof business !== "string" || business.trim() === "") {
-        refused = true;
-        throw safeError("project_token_login_failed");
+        const error = safeError("project_token_login_failed");
+        error[BUSINESS_LOGIN_REFUSED] = true;
+        throw error;
       }
       return { code: 0, data: { access_token: business } };
     });
   } catch (error) {
-    if (refused) return token;
+    if (error?.[BUSINESS_LOGIN_REFUSED]) return token;
     throw error;
   }
   const value = response?.data?.access_token;

@@ -87,6 +87,24 @@ test("businessToken4x devolve o próprio token quando a troca falha", async () =
   assert.equal(store.values.size, 0);
 });
 
+test("businessToken4x preserva o token para chamadas simultâneas recusadas", async () => {
+  const store = new FakeStore();
+  let calls = 0;
+  let finishLogin;
+  const loginPending = new Promise((resolve) => { finishLogin = resolve; });
+  const login = async () => {
+    calls += 1;
+    await loginPending;
+    throw new Error("project_token_login_failed");
+  };
+  const first = auth.businessToken4x(OAUTH, store, login);
+  const second = auth.businessToken4x(OAUTH, store, login);
+  finishLogin();
+  assert.deepEqual(await Promise.all([first, second]), [OAUTH, OAUTH]);
+  assert.equal(calls, 1);
+  assert.equal(store.values.size, 0);
+});
+
 test("businessToken4x devolve o próprio token com resposta vazia ou token vazio", async () => {
   assert.equal(await auth.businessToken4x(OAUTH, new FakeStore(), async () => ""), OAUTH);
   assert.equal(await auth.businessToken4x("", new FakeStore(), async () => BUSINESS), "");
