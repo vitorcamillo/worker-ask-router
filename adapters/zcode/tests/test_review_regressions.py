@@ -242,7 +242,7 @@ def test_invoke_limited_reaps_leader_after_pipes_reach_eof(tmp_path):
     assert stderr == "err"
 
 
-def test_invoke_limited_timeout_kills_process_group(tmp_path):
+def test_invoke_limited_timeout_kills_process_group(tmp_path, monkeypatch):
     marker = tmp_path / "processes"
     script = textwrap.dedent(
         """
@@ -256,6 +256,8 @@ def test_invoke_limited_timeout_kills_process_group(tmp_path):
 
         def stopped(_signum, _frame):
             Path(f"{marker}.{os.getpid()}.stopped").write_text("stopped")
+            if child:
+                os.waitpid(child, 0)
             raise SystemExit(0)
 
         signal.signal(signal.SIGTERM, stopped)
@@ -270,12 +272,21 @@ def test_invoke_limited_timeout_kills_process_group(tmp_path):
         """
     )
     command = [sys.executable, "-c", script, str(marker)]
+    startup_deadline = time.monotonic() + 5.0
+
+    def monotonic():
+        # Expira o prazo assim que ambos instalaram os handlers de SIGTERM.
+        if marker.exists() and any(tmp_path.glob("processes.*.child")):
+            return startup_deadline
+        return time.monotonic()
+
+    monkeypatch.setattr(cli, "time", Namespace(monotonic=monotonic))
     try:
         with pytest.raises(features.FeatureError, match="prazo") as raised:
             cli._invoke_limited(
                 command,
                 dict(os.environ),
-                time.monotonic() + 0.1,
+                startup_deadline,
                 1024,
             )
         assert raised.value.code == "timeout"
