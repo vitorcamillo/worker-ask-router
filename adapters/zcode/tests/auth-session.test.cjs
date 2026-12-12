@@ -478,6 +478,7 @@ test("bundle 4.x com sessão de negócio nativa pula só os pontos de negócio",
     "function ekt(e){let n=new Vve({request:r((i,a)=>q(e.httpClient,i,a),\"request\"),observe:e.observe,locationStore:e.locationStore});" +
       "return(i)=>r(()=>n.resolve({origin:i.family===\"zai\"?UMo:o(),family:i.family,loginToken:i.accessToken,accountId:i.id}))}",
     "async function $Mo(e,t,n){try{n?.throwIfAborted();let o=await zMo(e,`${UMo}/api/auth/z/login`,{method:\"POST\"})}catch{}}",
+    "async function rejected(){const v={business:{token:\"synthetic-business\"}};if(n.wasRejected&&n.wasRejected(v.business)){n.invalidate(v.business)}}",
   ];
   const resto = [
     "const s={async deleteIfValue(_,v){let b=$B(_),k=Cxe(v),x=!1;return await c(async I=>{let A=I[b];A===void 0||await o.decrypt(A)!==k||(delete I[b],x=!0)}),x}};",
@@ -485,7 +486,8 @@ test("bundle 4.x com sessão de negócio nativa pula só os pontos de negócio",
   ];
   const source = [...marcas, ...resto].join("\n");
   const patched = launcher.patchSource(source);
-  assert.doesNotMatch(patched, /persistedBusiness|invalidateBusiness/);
+  assert.doesNotMatch(patched, /persistedBusiness/);
+  assert.match(patched, /invalidateBusinessByToken\(v\.business\.token,e\.locationStore\)/);
   assert.match(patched, /saveIfValue/);
   assert.match(patched, /runBundleMain\(Zcl\)/);
   assert.match(patched, /businessToken4x\(i\.accessToken,e\.locationStore,\(\$t\)=>\$Mo\(e\.httpClient,\$t\)\)/);

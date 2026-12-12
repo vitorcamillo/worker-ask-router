@@ -1,6 +1,8 @@
 """Classificação segura das falhas de autenticação do candidato."""
 
 import signal
+import subprocess
+from pathlib import Path
 
 from zcode_worker import cli
 
@@ -11,6 +13,12 @@ def test_auth_failures_are_static_and_do_not_leak_stderr():
         assert error.code == "auth_required"
         assert error.args == ("autenticação necessária",)
         assert "synthetic" not in str(error)
+
+
+def test_business_4x_node_suite_is_part_of_pytest():
+    suite = Path(__file__).with_name("business-4x.test.cjs")
+    result = subprocess.run(["node", str(suite)], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
 
 
 def test_auth_classifier_preserves_quota_rate_limit_and_other_failures():

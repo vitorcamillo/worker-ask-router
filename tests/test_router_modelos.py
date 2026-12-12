@@ -354,3 +354,15 @@ def test_argv_so_consulta_catalogo_do_proprio_provedor(tmp_path, monkeypatch):
         "codex": {"modelo": "gpt-6.1-terra", "esforco": "low"}}})
     assert _valor(_argv("zcode-worker"), "--model") == "glm-5.4"
     assert _valor(_argv("opencode-ask"), "--model") == "auto"
+
+
+def test_prazo_restante_chega_a_consulta_do_catalogo(tmp_path, monkeypatch):
+    _ordem(tmp_path, monkeypatch, {"modelos": {"zcode": {"modelo": "glm-5.4"}}})
+    recebidos = []
+    monkeypatch.setattr(wr, "_catalogo_zcode", lambda timeout=20: (
+        recebidos.append(timeout) or {"itens": [
+            {"modelo": "glm-5.4", "esforcos": ["high"]}], "erro": None}))
+
+    wr.build_argv("zcode-worker", "/bin/zcode-worker", "plan", CWD, catalog_timeout=1.0)
+
+    assert recebidos == [1.0]

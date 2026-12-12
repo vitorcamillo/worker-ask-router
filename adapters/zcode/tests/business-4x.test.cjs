@@ -35,12 +35,13 @@ class FakeStore {
   }
 }
 
-// Forma mínima do bundle 4.x: as três marcas de NATIVE_BUSINESS e o resolver.
+// Forma mínima do bundle 4.x: as marcas de NATIVE_BUSINESS, rejeição e resolver.
 const LOGIN_FN = "async function Lgn(e,t,n){try{n?.throwIfAborted();let o=await Req(e,`${ORIG}/api/auth/z/login`,{method:\"POST\",token:t});return o}catch{n?.throwIfAborted()}throw new Error(\"project_token_login_failed\")}";
-const CLIENT = "function ekt(e){let n=new Vve({request:(i,a)=>Req(e.httpClient,i,a),observe:e.observe,locationStore:e.locationStore});" +
+const CLIENT = "const n={invalidate:async()=>{}}; function ekt(e){let n=new Vve({request:(i,a)=>Req(e.httpClient,i,a),observe:e.observe,locationStore:e.locationStore});" +
   "return (i)=>run(()=>n.resolve({origin:i.family===\"zai\"?ORIG:other(env),family:i.family,loginToken:i.accessToken,accountId:i.family}))}";
+const REJECTION = "async function retry(){const v={business:{token:'synthetic-business'}};if(n.wasRejected&&n.wasRejected(v.business)){n.invalidate(v.business)}}";
 const MARK = "const KEY=\"project-key-location:v1:\";";
-const SYNTH = [MARK, LOGIN_FN, CLIENT].join("\n");
+const SYNTH = [MARK, LOGIN_FN, CLIENT, REJECTION].join("\n");
 
 function loadPatched(source, { exchange, helper = auth }) {
   const seen = { logins: [], tokens: [] };
@@ -78,6 +79,16 @@ test("businessToken4x usa o business do cache sem nova troca", async () => {
   assert.ok(store.values.has(auth.STORAGE_KEY));
 });
 
+test("businessToken4x troca novamente depois que uma rejeição invalida o cache por CAS", async () => {
+  const store = new FakeStore();
+  let calls = 0;
+  const login = async () => `${BUSINESS}-${++calls}`;
+  assert.equal(await auth.businessToken4x(OAUTH, store, login), `${BUSINESS}-1`);
+  assert.equal(await auth.invalidateBusinessByToken(`${BUSINESS}-1`, store), true);
+  assert.equal(await auth.businessToken4x(OAUTH, store, login), `${BUSINESS}-2`);
+  assert.equal(calls, 2);
+});
+
 test("businessToken4x devolve o próprio token quando a troca falha", async () => {
   const store = new FakeStore();
   const token = await auth.businessToken4x(BUSINESS, store, async () => {
@@ -113,6 +124,7 @@ test("businessToken4x devolve o próprio token com resposta vazia ou token vazio
 test("business4x troca o token zai pelo business e preserva outras famílias", async () => {
   const patched = launcher.business4x(SYNTH);
   assert.equal(typeof patched, "string");
+  assert.match(patched, /invalidateBusinessByToken\(v\.business\.token,e\.locationStore\)/);
   const { ekt, seen } = loadPatched(patched, { exchange: () => BUSINESS });
   const resolve = ekt({ httpClient: {}, locationStore: new FakeStore() });
   assert.equal(await resolve({ family: "zai", accessToken: OAUTH }), BUSINESS);
@@ -140,7 +152,8 @@ test("business4x exige resolver e função de login únicos", () => {
 });
 
 test("patchSource aplica o patch 4.x e acusa drift sem o resolver", () => {
-  const needles = launcher.PATCHES.map(([, needle]) => needle).join("\n");
+  const needles = launcher.PATCHES.filter(([name]) => name !== "business invalidation")
+    .map(([, needle]) => needle).join("\n");
   const patched = launcher.patchSource(`${needles}\n${SYNTH}`);
   assert.ok(patched.includes("businessToken4x"));
   assert.throws(

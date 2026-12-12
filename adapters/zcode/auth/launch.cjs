@@ -101,6 +101,7 @@ const NATIVE_BUSINESS = [
   /project-key-location:v1:/,
   /new [\w$]+\(\{request:.{0,400}?,observe:e\.observe,locationStore:e\.locationStore\}\)/,
   /async function [\w$]+\(e,t,n\)\{try\{n\?\.throwIfAborted\(\);let o=await [\w$]+\(e,`\$\{[\w$]+\}\/api\/auth\/z\/login`/,
+  /[\w$]+\.invalidate\([\w$]+\.business\)/,
 ];
 const nativeBusiness = (s) => NATIVE_BUSINESS.every((re) => re.test(s));
 const NATIVE = {
@@ -120,7 +121,10 @@ function business4x(source) {
   const logins = [...source.matchAll(LOGIN_4X)];
   if (logins.length !== 1) return null;
   const login = logins[0][1];
-  return once(source, RESOLVER_4X, (m) => `async()=>${m[1]}.resolve({origin:${m[2]}.family==="zai"?${m[3]},family:${m[2]}.family,` +
+  const invalidation = once(source, ID + "\\.invalidate\\(" + ID + "\\.business\\)", (m) =>
+    `await ${m[0]},await ${HELPER}.invalidateBusinessByToken(${m[2]}.business.token,e.locationStore)`);
+  if (invalidation === null) return null;
+  return once(invalidation, RESOLVER_4X, (m) => `async()=>${m[1]}.resolve({origin:${m[2]}.family==="zai"?${m[3]},family:${m[2]}.family,` +
     `loginToken:${m[2]}.family==="zai"?await ${HELPER}.businessToken4x(${m[2]}.accessToken,e.locationStore,($t)=>${login}(e.httpClient,$t)):${m[2]}.accessToken,`);
 }
 
@@ -159,6 +163,7 @@ function patchSource(source, options = {}) {
   if (typeof source !== "string") throw new Error("auth launcher source inválida");
   let patched = source;
   for (const [name, needle, replacement] of PATCHES) {
+    if (name === "business invalidation" && nativeBusiness(patched)) continue;
     const count = patched.split(needle).length - 1;
     let next = count === 1 ? patched.replace(needle, () => replacement) : count === 0 ? FLEX[name](patched) : null;
     if (next === null && count === 0 && NATIVE[name]?.(patched)) next = patched;

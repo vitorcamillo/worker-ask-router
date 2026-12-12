@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "out" / "auth"
 NODE_TEST = ROOT / "tests" / "auth-session.test.cjs"
+BUSINESS_4X_TEST = ROOT / "tests" / "business-4x.test.cjs"
 PY_TEST = ROOT / "tests" / "test_auth_session.py"
 HELPER = ROOT / "auth" / "zai-session.cjs"
 LAUNCHER = ROOT / "auth" / "launch.cjs"
@@ -67,8 +68,15 @@ def command_report(category: str, commands: list[dict]) -> int:
 
 
 def node_tests() -> dict:
-    # Runner embutido diretamente para preservar a lista nominal de testes.
-    return run(["node", str(NODE_TEST)])
+    # Mantém os nomes dos cenários de sessão e inclui a suíte do bundle 4.x.
+    started = time.monotonic()
+    session = run(["node", str(NODE_TEST)])
+    business_4x = run(["node", str(BUSINESS_4X_TEST)])
+    return {"argv": session["argv"] + business_4x["argv"],
+            "returncode": 0 if session.get("returncode") == business_4x.get("returncode") == 0 else 1,
+            "stdout": session.get("stdout", "") + business_4x.get("stdout", ""),
+            "stderr": session.get("stderr", "") + business_4x.get("stderr", ""),
+            "duration_s": round(time.monotonic() - started, 3)}
 
 
 def run_unit() -> int:

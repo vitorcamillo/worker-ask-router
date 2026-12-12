@@ -170,7 +170,7 @@ classe() { # classe do modelo; vazio = bloqueado
     *) [ -n "${OPENCODE_ASK_ALLOW_PAID:-}" ] && echo "pago" ;;
   esac
 }
-fallbacks=() auto_mode=0
+fallbacks=() _reord=() auto_mode=0
 if [ "$model" = auto ]; then
   auto_mode=1
   model=opencode-go/deepseek-v4.1-flash
@@ -215,35 +215,6 @@ for item in ordem:
 print("\n".join(resolvidos))
 PY_EOF
 )
-    # So consulta o catalogo quando ha lista salva: modelo fora dele invalida a lista inteira.
-    if [ "${#_reord[@]}" -gt 0 ]; then
-      _catalogo_oc="$(timeout 60 "$OC" models 2>/dev/null)"
-      for _m in "${_reord[@]}"; do
-        if ! grep -qxF -- "$_m" <<<"$_catalogo_oc"; then
-          echo "opencode-ask: $_m fora do catalogo; usando a cadeia padrao" >&2
-          _reord=()
-          break
-        fi
-      done
-    fi
-    if [ "${#_reord[@]}" -gt 0 ]; then
-      catalogo_precos >/dev/null
-      _permitidos=()
-      for _m in "${_reord[@]}"; do
-        if [ -n "$(classe "$_m")" ]; then
-          _permitidos+=("$_m")
-        else
-          echo "opencode-ask: $_m bloqueado pela politica; fora da cadeia" >&2
-        fi
-      done
-      if [ "${#_permitidos[@]}" -gt 0 ]; then
-        model="${_permitidos[0]}"
-        fallbacks=("${_permitidos[@]:1}")
-      else
-        echo "opencode-ask: nenhum modelo escolhido esta permitido pela politica" >&2
-        exit 75
-      fi
-    fi
   fi
 else
   model="$(resolve "$model")"
@@ -335,6 +306,38 @@ oc_env() { # oc_env <modo> -> ambiente isolado do opencode
     "OPENCODE_CONFIG_DIR=$HOME/.local/share/opencode-ask/xdg-$1/opencode" OPENCODE_DISABLE_PROJECT_CONFIG=1 \
     OPENCODE_DISABLE_CLAUDE_CODE=1 OPENCODE_DISABLE_AUTOUPDATE=1
 }
+
+# So consulta o catalogo quando ha lista salva: modelo fora dele invalida a lista inteira.
+if [ "${#_reord[@]}" -gt 0 ]; then
+  gera_config "$HOME/.local/share/opencode-ask/xdg-plan" plan || exit 1
+  mapfile -d '' envp < <(oc_env plan)
+  _catalogo_oc="$(cd /tmp && timeout 60 "${envp[@]}" "$OC" models 2>/dev/null)"
+  for _m in "${_reord[@]}"; do
+    if ! grep -qxF -- "$_m" <<<"$_catalogo_oc"; then
+      echo "opencode-ask: $_m fora do catalogo; usando a cadeia padrao" >&2
+      _reord=()
+      break
+    fi
+  done
+  if [ "${#_reord[@]}" -gt 0 ]; then
+    catalogo_precos >/dev/null
+    _permitidos=()
+    for _m in "${_reord[@]}"; do
+      if [ -n "$(classe "$_m")" ]; then
+        _permitidos+=("$_m")
+      else
+        echo "opencode-ask: $_m bloqueado pela politica; fora da cadeia" >&2
+      fi
+    done
+    if [ "${#_permitidos[@]}" -gt 0 ]; then
+      model="${_permitidos[0]}"
+      fallbacks=("${_permitidos[@]:1}")
+    else
+      echo "opencode-ask: nenhum modelo escolhido esta permitido pela politica" >&2
+      exit 75
+    fi
+  fi
+fi
 
 if [ -n "$list_models" ]; then
   gera_config "$HOME/.local/share/opencode-ask/xdg-plan" plan || exit 1

@@ -1390,7 +1390,7 @@ _WRAPPER_PROVEDOR = {"zcode-worker": "zcode", "muse-ask": "muse",
                      "codex-ask": "codex", "claude-ask": "claude"}
 
 
-def _modelos_escolhidos(so=None):
+def _modelos_escolhidos(so=None, catalog_timeout=None):
     """Escolhas validas do painel (chave "modelos" do ordem.json); nunca levanta.
 
     `so` limita a validacao (e a consulta ao catalogo) a esses provedores."""
@@ -1414,12 +1414,15 @@ def _modelos_escolhidos(so=None):
         esforco = valor.get("esforco")
         if esforco is not None and (not isinstance(esforco, str) or esforco not in _ESFORCOS_VALIDOS):
             continue
-        catalogo = {
+        funcoes = {
             "zcode": _catalogo_zcode,
             "muse": _catalogo_muse,
             "codex": _catalogo_codex,
             "claude": _catalogo_claude,
-        }[provedor]()
+        }
+        consulta = funcoes[provedor]
+        catalogo = (consulta(catalog_timeout) if catalog_timeout is not None and provedor in ("zcode", "muse")
+                    else consulta())
         item = next((item for item in catalogo.get("itens", [])
                      if item.get("modelo") == modelo), None)
         # Esforco omitido vale o que o wrapper vai usar; ele tambem precisa existir.
@@ -1480,11 +1483,11 @@ def wrapper_chain(orchestrator, allow_muse, mode, providers=None):
     return chain
 
 
-def build_argv(name, path, mode, cwd):
+def build_argv(name, path, mode, cwd, catalog_timeout=None):
     cwd_abs = os.path.abspath(cwd)
     # So o provedor deste degrau: nao consulta catalogo de quem nao vai rodar.
     provedor = _WRAPPER_PROVEDOR.get(name)
-    escolhas = _modelos_escolhidos((provedor,)) if provedor else {}
+    escolhas = _modelos_escolhidos((provedor,), catalog_timeout) if provedor else {}
     if name in ("zcode-worker", ZCODE_PAGO):
         m = "edit" if mode == "write" else "plan"
         # O degrau pago nunca usa a escolha do painel: fica sempre no padrao.
@@ -1582,13 +1585,13 @@ def _list_models_output(provedor, timeout):
     return saida if saida.strip() else None
 
 
-def _catalogo_zcode():
-    saida = _list_models_output("zcode", 20)
+def _catalogo_zcode(timeout=20):
+    saida = _list_models_output("zcode", timeout)
     return _catalogo_indisponivel() if saida is None else _parse_catalogo_zcode(saida)
 
 
-def _catalogo_muse():
-    saida = _list_models_output("muse", 20)
+def _catalogo_muse(timeout=20):
+    saida = _list_models_output("muse", timeout)
     return _catalogo_indisponivel() if saida is None else _parse_catalogo_muse(saida)
 
 
@@ -2275,8 +2278,12 @@ def _main_impl(argv=None):
         exec_cwd = attempt["cwd"] if attempt is not None else cwd
         exec_prompt = attempt["prompt"] if attempt is not None else prompt_bytes
 
-        # Antes do orcamento: montar o argv pode consultar o catalogo do provedor.
-        argv_list = build_argv(name, path, args.mode, exec_cwd)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _exit_timeout("erro: timeout total esgotado", detail="prazo total esgotado")
+        # A validação de uma escolha do painel pode consultar o catálogo do wrapper.
+        # A subprocess.run interna recebe o prazo total restante desta chamada.
+        argv_list = build_argv(name, path, args.mode, exec_cwd, catalog_timeout=remaining)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             _exit_timeout("erro: timeout total esgotado", detail="prazo total esgotado")

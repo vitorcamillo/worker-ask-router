@@ -24,6 +24,14 @@ import time
 args = sys.argv[1:]
 
 if args == ["models"]:
+    env_log = os.environ.get("FAKE_OC_MODEL_ENV_LOG")
+    if env_log:
+        with open(env_log, "w", encoding="utf-8") as fh:
+            json.dump({"cwd": os.getcwd(), "xdg": os.environ.get("XDG_CONFIG_HOME"),
+                       "config_dir": os.environ.get("OPENCODE_CONFIG_DIR"),
+                       "config": os.environ.get("OPENCODE_CONFIG"),
+                       "content": os.environ.get("OPENCODE_CONFIG_CONTENT"),
+                       "project_disabled": os.environ.get("OPENCODE_DISABLE_PROJECT_CONFIG")}, fh)
     print(os.environ.get("FAKE_OC_MODELS", ""))
     sys.exit(0)
 
@@ -490,6 +498,26 @@ class OpencodeAskTests(unittest.TestCase):
         gen = self._generated_cfg()
         self.assertNotIn("providers", gen)
         self.assertNotIn("compaction", gen)
+
+    def test_catalogo_salvo_usa_ambiente_e_diretorio_isolados(self):
+        ordem = self.home / "ordem.json"
+        ordem.write_text(json.dumps({"opencode": ["gpt-6-luna"]}), encoding="utf-8")
+        env_log = Path(self.tmp.name) / "models-env.json"
+        r = self._run(["--cwd", str(self.home), "--mode", "plan", "task"], env_extra={
+            "WORKER_ASK_ORDEM": str(ordem),
+            "FAKE_OC_MODEL_ENV_LOG": str(env_log),
+            "OPENCODE_CONFIG_DIR": "/tmp/hostile-opencode-config",
+            "OPENCODE_CONFIG": "/tmp/hostile-opencode.json",
+            "OPENCODE_CONFIG_CONTENT": "hostile-config-marker",
+        })
+        self.assertEqual(r.returncode, 0, (r.returncode, r.stderr))
+        received = json.loads(env_log.read_text(encoding="utf-8"))
+        self.assertEqual(received["cwd"], "/tmp")
+        self.assertEqual(received["xdg"], str(self.home / ".local/share/opencode-ask/xdg-plan"))
+        self.assertEqual(received["config_dir"], str(self.home / ".local/share/opencode-ask/xdg-plan/opencode"))
+        self.assertIsNone(received["config"])
+        self.assertIsNone(received["content"])
+        self.assertEqual(received["project_disabled"], "1")
 
     def test_context_limits_root_non_object_ignored(self):
         self._write_limits("[1, 2, 3]")
