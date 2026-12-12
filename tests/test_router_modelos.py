@@ -338,7 +338,8 @@ def test_codex_sem_esforco_informa_o_efetivo(tmp_path, monkeypatch):
     _catalogos_escolha(monkeypatch)
     _ordem(tmp_path, monkeypatch, {"modelos": {"codex": {"modelo": "gpt-6.1-terra"}}})
     codex = wr._modelos_painel()["provedores"]["codex"]
-    assert (codex["modelo"], codex["esforco"], codex["escolhido"]) == ("gpt-6.1-terra", "high", True)
+    efetivo = wr._MODELOS_PADRAO["codex"][1]
+    assert (codex["modelo"], codex["esforco"], codex["escolhido"]) == ("gpt-6.1-terra", efetivo, True)
 
 
 def test_argv_so_consulta_catalogo_do_proprio_provedor(tmp_path, monkeypatch):
