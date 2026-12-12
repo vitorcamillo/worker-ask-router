@@ -1085,8 +1085,11 @@ def run_task(args: SimpleNamespace, task: str, *, db_path=None, runner=None, eve
                 try:
                     payload = features.validate_response(features.decode_response(stdout))
                     effective = features.verify_effective(payload, args.model, args.effort, db_path=db_path, provider=args._provider)
-                except Exception:
-                    _delete_session_from_stdout(stdout, db_path=db_path, keep=(args.resume,))
+                except Exception as _validation_error:
+                    # A checagem de efeitos do mismatch precisa da sessão no
+                    # DB; o ramo abaixo decide se a fatia pode ser repetida.
+                    if getattr(_validation_error, "code", None) != "start_plan_mismatch":
+                        _delete_session_from_stdout(stdout, db_path=db_path, keep=(args.resume,))
                     raise
                 fallback = probe_fallback
                 if args._provider == features.START_PLAN_PROVIDER_ID and effective.get("providerId") != args._provider:
@@ -1106,14 +1109,19 @@ def run_task(args: SimpleNamespace, task: str, *, db_path=None, runner=None, eve
                     features.mark_start_plan_unavailable("drift")
                     _fallback = "drift"
                 elif _code == "start_plan_mismatch":
-                    # A sessão divergente já rodou (e foi apagada): sem liberação do
-                    # pago, exit 75 e o roteador confere os arquivos antes de seguir;
-                    # com liberação, efeitos são tratados de forma conservadora.
+                    # Sem liberação do pago, exit 75 e o roteador confere os
+                    # arquivos antes de seguir; com liberação, só repete sem efeitos.
                     features.mark_start_plan_unavailable("mismatch")
                     _fallback = "mismatch"
+                    _mismatch_stdout = stdout
+                    _mismatch_has_effects = (
+                        args.mode != "plan"
+                        and _start_attempt_had_effects(args.cwd, start_ms, db_path=db_path)
+                    )
+                    _delete_session_from_stdout(_mismatch_stdout, db_path=db_path, keep=(args.resume,))
                     if not features.paid_allowed():
                         raise features.paid_blocked_error(_fallback) from _error
-                    if args.mode != "plan" and _start_attempt_had_effects(args.cwd, start_ms, db_path=db_path):
+                    if _mismatch_has_effects:
                         raise features.FeatureError(
                             "Start Plan divergente durante a fatia; revise o diff e relance (a próxima chamada usa o plano)",
                             "start_plan_exhausted",

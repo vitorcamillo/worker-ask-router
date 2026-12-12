@@ -1147,12 +1147,37 @@ def test_start_plan_other_selection_with_paid_reruns_on_paid(tmp_path, monkeypat
     assert calls["providers"] == [features.START_PLAN_PROVIDER_ID, base.PROVIDER_ID]
 
 
-def test_start_plan_other_selection_edit_with_effects_exhausts(tmp_path, monkeypatch):
-    _make_paid_default_db(tmp_path / "db.sqlite")
-    monkeypatch.setattr(cli, "_start_attempt_had_effects", lambda *a, **k: True)
+@pytest.mark.parametrize("has_effects", [False, True])
+def test_start_plan_other_selection_edit_checks_effects_before_delete(tmp_path, monkeypatch, has_effects):
     ok = (0, '{"sessionId":"sess_1","response":"ok"}', "")
-    result, code, calls = _run_with_mocks(tmp_path, monkeypatch, mode="edit", responses=[ok])
-    assert result["error"]["code"] == "start_plan_exhausted" and calls["n"] == 1
+    _make_paid_default_db(tmp_path / "db.sqlite")
+    order = []
+    monkeypatch.setattr(
+        cli, "_start_attempt_had_effects",
+        lambda *a, **k: order.append("effects") or has_effects,
+    )
+    verify_effective = features.verify_effective
+    verify_calls = {"n": 0}
+    def verify_with_paid_success(*args, **kwargs):
+        verify_calls["n"] += 1
+        if verify_calls["n"] > 1:
+            return {"providerId": base.PROVIDER_ID}
+        return verify_effective(*args, **kwargs)
+    monkeypatch.setattr(features, "verify_effective", verify_with_paid_success)
+    delete_session = cli._delete_session_from_stdout
+    def track_delete(*args, **kwargs):
+        order.append("delete")
+        return delete_session(*args, **kwargs)
+    monkeypatch.setattr(cli, "_delete_session_from_stdout", track_delete)
+
+    responses = [ok] if has_effects else [ok, ok]
+    result, code, calls = _run_with_mocks(tmp_path, monkeypatch, mode="edit", responses=responses)
+    assert order[:2] == ["effects", "delete"]
+    if has_effects:
+        assert result["error"]["code"] == "start_plan_exhausted" and calls["n"] == 1
+    else:
+        assert code == 0 and result["startPlanFallback"] == "mismatch"
+        assert calls["providers"] == [features.START_PLAN_PROVIDER_ID, base.PROVIDER_ID]
 
 
 def test_probe_edit_mismatch_code_marks(tmp_path, monkeypatch):
