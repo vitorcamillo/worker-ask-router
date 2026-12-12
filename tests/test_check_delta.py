@@ -1,0 +1,281 @@
+"""Testes de ``scripts/check_delta.py``: cobertura e mutação do delta."""
+
+import importlib.util
+import json
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "scripts" / "check_delta.py"
+
+MOD_COBERTO = """def soma(a, b):
+    if a > b:
+        return a - b
+    return a + b
+
+
+def dobro(x):
+    return x * 2
+"""
+
+TESTE_COBERTO = """import mod
+
+
+def test_soma_maior():
+    assert mod.soma(5, 2) == 3
+
+
+def test_soma_menor():
+    assert mod.soma(2, 5) == 7
+
+
+def test_dobro():
+    assert mod.dobro(3) == 6
+"""
+
+MOD_PARCIAL = """def escolhe(x):
+    if x > 0:
+        return "positivo"
+    return "negativo"
+"""
+
+TESTE_PARCIAL = """import mod
+
+
+def test_positivo():
+    assert mod.escolhe(1) == "positivo"
+"""
+
+MOD_CLASSIFICA = """def classifica(n):
+    if n > 0:
+        return "positivo"
+    return "nao_positivo"
+"""
+
+TESTE_FORTE = """import mod
+
+
+def test_positivo():
+    assert mod.classifica(1) == "positivo"
+
+
+def test_negativo():
+    assert mod.classifica(-1) == "nao_positivo"
+"""
+
+TESTE_FRACO = """import mod
+
+
+def test_chama():
+    mod.classifica(1)
+"""
+
+MOD_ALVO = """def alvo(x):
+    return x + 1
+
+
+def ignorada(x):
+    if x:
+        return 1
+    return 2
+"""
+
+TESTE_ALVO = """import mod
+
+
+def test_alvo():
+    assert mod.alvo(1) == 2
+"""
+
+
+def _repositorio(tmp_path: Path, mod_source: str, teste_source: str) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "mod.py").write_text(mod_source, encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_mod.py").write_text(teste_source, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, timeout=60)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], cwd=repo, check=True, timeout=60)
+    return repo
+
+
+def _executar(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+
+def _metricas(saida: str) -> dict:
+    linhas = [linha for linha in saida.strip().splitlines() if linha.strip()]
+    assert linhas, "stdout vazio"
+    return json.loads(linhas[-1])
+
+
+def _quality_gate():
+    spec = importlib.util.spec_from_file_location(
+        "quality_gate_sob_teste", ROOT / "scripts" / "quality_gate.py"
+    )
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    return modulo
+
+
+def test_coverage_completo_grava_jacoco_e_zera_perdas(tmp_path):
+    repo = _repositorio(tmp_path, MOD_COBERTO, TESTE_COBERTO)
+    resultado = _executar(
+        "coverage",
+        "--root",
+        str(repo),
+        "--source",
+        "mod.py",
+        "--functions",
+        "soma,dobro",
+        "--tests",
+        "tests/test_mod.py",
+        cwd=repo,
+    )
+    assert resultado.returncode == 0, resultado.stderr
+    metricas = _metricas(resultado.stdout)
+    assert metricas["coverage_line_pct"] == 100.0
+    assert metricas["coverage_branch_pct"] == 100.0
+
+    jacoco = ET.parse(repo / "target" / "site" / "jacoco" / "jacoco.xml").getroot()
+    contadores = {
+        contador.get("type"): (int(contador.get("covered")), int(contador.get("missed")))
+        for contador in jacoco.findall("counter")
+    }
+    assert contadores["LINE"] == (6, 0)
+    assert contadores["BRANCH"] == (2, 0)
+
+    # O quality_gate precisa enxergar a métrica a partir do XML gerado.
+    coletado = _quality_gate()._coletar_metricas_relatorios(repo)
+    assert coletado["coverage_line_pct"] == 100.0
+    assert coletado["coverage_branch_pct"] == 100.0
+
+
+def test_coverage_abaixo_do_minimo_sai_1(tmp_path):
+    repo = _repositorio(tmp_path, MOD_PARCIAL, TESTE_PARCIAL)
+    resultado = _executar(
+        "coverage",
+        "--root",
+        str(repo),
+        "--source",
+        "mod.py",
+        "--functions",
+        "escolhe",
+        "--tests",
+        "tests/test_mod.py",
+        "--line-min",
+        "100",
+        "--branch-min",
+        "0",
+        cwd=repo,
+    )
+    assert resultado.returncode == 1, resultado.stderr
+    metricas = _metricas(resultado.stdout)
+    assert metricas["coverage_line_pct"] < 100.0
+    assert "linhas não cobertas" in resultado.stderr
+
+
+def test_coverage_so_mede_as_funcoes_pedidas(tmp_path):
+    repo = _repositorio(tmp_path, MOD_ALVO, TESTE_ALVO)
+    resultado = _executar(
+        "coverage",
+        "--root",
+        str(repo),
+        "--source",
+        "mod.py",
+        "--functions",
+        "alvo",
+        "--tests",
+        "tests/test_mod.py",
+        "--line-min",
+        "100",
+        "--branch-min",
+        "100",
+        cwd=repo,
+    )
+    assert resultado.returncode == 0, resultado.stderr
+    metricas = _metricas(resultado.stdout)
+    assert metricas["coverage_line_pct"] == 100.0
+    assert metricas["coverage_branch_pct"] == 100.0
+    assert metricas["linhas_cobertas"] == 2
+    assert metricas["linhas_perdidas"] == 0
+
+
+def test_mutacao_forte_score_100(tmp_path):
+    repo = _repositorio(tmp_path, MOD_CLASSIFICA, TESTE_FORTE)
+    resultado = _executar(
+        "mutation",
+        "--root",
+        str(repo),
+        "--source",
+        "mod.py",
+        "--functions",
+        "classifica",
+        "--tests",
+        "tests/test_mod.py",
+        cwd=repo,
+    )
+    assert resultado.returncode == 0, resultado.stderr
+    metricas = _metricas(resultado.stdout)
+    assert metricas["mutation_score_pct"] == 100.0
+    assert metricas["mortos"] == metricas["total"]
+    assert metricas["sobreviventes"] == 0
+
+    xml = ET.parse(repo / "target" / "pit-reports" / "mutations.xml").getroot()
+    mutacoes = xml.findall("mutation")
+    assert mutacoes
+    assert all(mutacao.get("detected") == "true" for mutacao in mutacoes)
+    coletado = _quality_gate()._coletar_metricas_relatorios(repo)
+    assert coletado["mutation_score_pct"] == 100.0
+
+
+def test_mutacao_fraca_sai_1_e_lista_sobrevivente(tmp_path):
+    repo = _repositorio(tmp_path, MOD_CLASSIFICA, TESTE_FRACO)
+    resultado = _executar(
+        "mutation",
+        "--root",
+        str(repo),
+        "--source",
+        "mod.py",
+        "--functions",
+        "classifica",
+        "--tests",
+        "tests/test_mod.py",
+        "--min",
+        "80",
+        cwd=repo,
+    )
+    assert resultado.returncode == 1, resultado.stderr
+    metricas = _metricas(resultado.stdout)
+    assert metricas["mutation_score_pct"] < 80.0
+    assert metricas["sobreviventes"] > 0
+    assert "→" in resultado.stderr
+
+    xml = ET.parse(repo / "target" / "pit-reports" / "mutations.xml").getroot()
+    assert any(mutacao.get("detected") == "false" for mutacao in xml.findall("mutation"))
+
+
+def test_funcao_inexistente_sai_2(tmp_path):
+    repo = _repositorio(tmp_path, MOD_COBERTO, TESTE_COBERTO)
+    resultado = _executar(
+        "coverage",
+        "--root",
+        str(repo),
+        "--source",
+        "mod.py",
+        "--functions",
+        "nao_existe",
+        "--tests",
+        "tests/test_mod.py",
+        cwd=repo,
+    )
+    assert resultado.returncode == 2
+    assert "não encontrada" in resultado.stderr
