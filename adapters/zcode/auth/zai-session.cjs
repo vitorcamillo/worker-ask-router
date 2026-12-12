@@ -237,10 +237,28 @@ async function invalidateBusinessByToken(businessToken, locationStore) {
   }
 }
 
+// Bundle 4.x: o resolver nativo usa o token guardado como business token, sem renovar.
+// Na base do worker esse token é o oauth e o business vive no cache acima. Devolve o
+// business do cache (ou de uma troca nova); se a troca falhar, o token já é business
+// (login feito pelo próprio 4.x) e segue o caminho nativo com ele.
+async function businessToken4x(token, locationStore, login) {
+  try {
+    const response = await persistedBusiness(token, locationStore, async () => {
+      const business = await login(token);
+      return { code: 0, data: { access_token: business } };
+    });
+    const value = response?.data?.access_token;
+    return typeof value === "string" && value.trim() !== "" ? value : token;
+  } catch {
+    return token;
+  }
+}
+
 module.exports = {
   STORAGE_KEY,
   CACHE_SKEW_MS,
   persistedBusiness,
+  businessToken4x,
   invalidateBusiness,
   invalidateBusinessByToken,
   _private: { fingerprint, readJwtExpiry, sanitizeResponse, validRecord, withStoreLock },

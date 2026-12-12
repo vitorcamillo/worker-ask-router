@@ -28,11 +28,12 @@ LAUNCHER_TARGETS = (
     "business invalidation",
     "native credential CAS",
     "async bundle lifecycle",
+    "business token 4.x",
 )
 LAUNCHER_MESSAGE = "launcher de autenticacao incompativel com o bundle do ZCode"
 
 
-def test_launcher_incompatible_matches_all_six_targets():
+def test_launcher_incompatible_matches_all_targets():
     for target in LAUNCHER_TARGETS:
         for stderr in (f"auth launcher patch drift: {target}", f"auth launcher patch drift: {target}\n"):
             error = cli._classify_process_failure(1, stderr)
@@ -48,6 +49,7 @@ def test_launcher_incompatible_rejects_prefix_suffix_secret_unknown_and_other_rc
         f"{base_stderr} detalhe",
         f"{base_stderr} token=synthetic-secret",
         "auth launcher patch drift: unknown target",
+        "auth launcher patch drift: business token 4x",
     )
     for stderr in negatives:
         error = cli._classify_process_failure(1, stderr)

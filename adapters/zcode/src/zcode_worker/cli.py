@@ -34,7 +34,7 @@ _AUTH_REQUIRED_RE = re.compile(
 _AUTH_REQUIRED_MESSAGE = "autenticação necessária"
 _LAUNCHER_INCOMPATIBLE_RE = re.compile(
     r"auth launcher patch drift: (business request|resolver store|login store"
-    r"|business invalidation|native credential CAS|async bundle lifecycle)\n?"
+    r"|business invalidation|native credential CAS|async bundle lifecycle|business token 4\.x)\n?"
 )
 _LAUNCHER_INCOMPATIBLE_MESSAGE = "launcher de autenticacao incompativel com o bundle do ZCode"
 # Start Plan ocupado por concorrência: o zcode-cli reintenta e, esgotado, sai

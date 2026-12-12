@@ -93,6 +93,37 @@ const FLEX = {
     (m) => `${m[1]}();${HELPER}.runBundleMain(${m[2]});async function ${m[2]}(){`),
 };
 
+// Bundle 4.x: o próprio ZCode persiste a localização do projeto (locationStore no
+// ProjectAccessTokenClient) e só troca o token oauth por business token no login, numa
+// função própria. Os quatro pontos da sessão de negócio deixam de existir; pular exige
+// as três marcas, senão continua drift.
+const NATIVE_BUSINESS = [
+  /project-key-location:v1:/,
+  /new [\w$]+\(\{request:.{0,400}?,observe:e\.observe,locationStore:e\.locationStore\}\)/,
+  /async function [\w$]+\(e,t,n\)\{try\{n\?\.throwIfAborted\(\);let o=await [\w$]+\(e,`\$\{[\w$]+\}\/api\/auth\/z\/login`/,
+];
+const nativeBusiness = (s) => NATIVE_BUSINESS.every((re) => re.test(s));
+const NATIVE = {
+  "business request": nativeBusiness,
+  "resolver store": nativeBusiness,
+  "login store": nativeBusiness,
+  "business invalidation": nativeBusiness,
+};
+
+// O 4.x troca oauth por business só no login e não renova; a base do worker guarda o
+// oauth. O resolver do ProjectAccessTokenClient passa a pedir o token ao cache do worker
+// (businessToken4x), usando a função de login do próprio bundle para a troca.
+const LOGIN_4X = /async function ([\w$]+)\(e,t,n\)\{try\{n\?\.throwIfAborted\(\);let o=await [\w$]+\(e,`\$\{[\w$]+\}\/api\/auth\/z\/login`/g;
+const RESOLVER_4X = "\\(\\)=>" + ID + "\\.resolve\\(\\{origin:" + ID + "\\.family===\"zai\"\\?([^,]{1,80}),family:\\2\\.family,loginToken:\\2\\.accessToken,";
+
+function business4x(source) {
+  const logins = [...source.matchAll(LOGIN_4X)];
+  if (logins.length !== 1) return null;
+  const login = logins[0][1];
+  return once(source, RESOLVER_4X, (m) => `async()=>${m[1]}.resolve({origin:${m[2]}.family==="zai"?${m[3]},family:${m[2]}.family,` +
+    `loginToken:${m[2]}.family==="zai"?await ${HELPER}.businessToken4x(${m[2]}.accessToken,e.locationStore,($t)=>${login}(e.httpClient,$t)):${m[2]}.accessToken,`);
+}
+
 // Start Plan no CLI standalone: o catálogo de conta só aceitava
 // individual-coding-plan e o refresh de headers rejeitava o modo start-plan.
 // O app usa start-plan com o `zcodejwttoken` como apiKey e sem assinatura
@@ -110,22 +141,42 @@ const START_PLAN_PATCHES = [
   ],
 ];
 
+// Fallback por forma do Start Plan (bundle 4.x renomeou a variável do acesso): o store vem
+// do load logo depois do throw; mesma regra de ocorrência única.
+const SP_MSG = "`Standalone Account Provider \\\\u8BF7\\\\u6C42\\\\u8EAB\\\\u4EFD\\\\u65E0\\\\u6548: \\$\\{" + ID + "\\}`";
+const START_PLAN_FLEX = {
+  "start-plan runtime headers": (s) => once(s, "if\\(!" + ID + "\\|\\|\\1\\.mode!==\"individual-coding-plan\"\\)throw new Error\\(" + SP_MSG +
+    "\\);(let [\\w$]+=\\(await " + ID + "\\.load\\()", (m) => {
+    const [, d, u, tail, store] = m;
+    const err = `throw new Error(\`Standalone Account Provider \\u8BF7\\u6C42\\u8EAB\\u4EFD\\u65E0\\u6548: \${${u}}\`)`;
+    return `if(!${d})${err};if(${d}.mode==="start-plan"){let $z=(await ${store}.load("zcodejwttoken"))?.trim();` +
+      `if(!$z)throw new Error("project_token_login_required");return{headersApplied:!0,requestAuth:{apiKey:$z}}}` +
+      `if(${d}.mode!=="individual-coding-plan")${err};${tail}`;
+  }),
+};
+
 function patchSource(source, options = {}) {
   if (typeof source !== "string") throw new Error("auth launcher source inválida");
   let patched = source;
   for (const [name, needle, replacement] of PATCHES) {
     const count = patched.split(needle).length - 1;
-    const next = count === 1 ? patched.replace(needle, () => replacement) : count === 0 ? FLEX[name](patched) : null;
+    let next = count === 1 ? patched.replace(needle, () => replacement) : count === 0 ? FLEX[name](patched) : null;
+    if (next === null && count === 0 && NATIVE[name]?.(patched)) next = patched;
     if (typeof next !== "string") throw new Error(`auth launcher patch drift: ${name}`);
     patched = next;
   }
+  if (nativeBusiness(patched)) {
+    const next = business4x(patched);
+    if (typeof next !== "string") throw new Error("auth launcher patch drift: business token 4.x");
+    patched = next;
+  }
   if (options.startPlan === true) {
-    for (const [, needle] of START_PLAN_PATCHES) {
+    for (const [name, needle, replacement] of START_PLAN_PATCHES) {
       const count = patched.split(needle).length - 1;
-      if (count !== 1) throw new Error("auth launcher start-plan drift");
-    }
-    for (const [, needle, replacement] of START_PLAN_PATCHES) {
-      patched = patched.replace(needle, replacement);
+      const next = count === 1 ? patched.replace(needle, () => replacement)
+        : count === 0 && START_PLAN_FLEX[name] ? START_PLAN_FLEX[name](patched) : null;
+      if (typeof next !== "string") throw new Error("auth launcher start-plan drift");
+      patched = next;
     }
   }
   return patched;
@@ -174,7 +225,7 @@ function main(argv = process.argv.slice(2)) {
   return compileBundle(bundlePath, bundleArgv);
 }
 
-module.exports = { HELPER_GLOBAL, FLEX, PATCHES, START_PLAN_PATCHES, patchSource, compileBundle, main };
+module.exports = { HELPER_GLOBAL, FLEX, NATIVE, PATCHES, business4x, START_PLAN_PATCHES, START_PLAN_FLEX, patchSource, compileBundle, main };
 
 if (require.main === module) {
   try {

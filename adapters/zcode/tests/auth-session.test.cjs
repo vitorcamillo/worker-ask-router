@@ -472,6 +472,29 @@ test("launcher falha fechado sem a âncora do credential store", () => {
   assert.throws(() => launcher.patchSource(withAnchor.replace("captureRecoveryGuard", "captureOtherGuard")), /patch drift: resolver store/);
 });
 
+test("bundle 4.x com sessão de negócio nativa pula só os pontos de negócio", () => {
+  const marcas = [
+    "const k=`project-key-location:v1:${x}`;",
+    "function ekt(e){let n=new Vve({request:r((i,a)=>q(e.httpClient,i,a),\"request\"),observe:e.observe,locationStore:e.locationStore});" +
+      "return(i)=>r(()=>n.resolve({origin:i.family===\"zai\"?UMo:o(),family:i.family,loginToken:i.accessToken,accountId:i.id}))}",
+    "async function $Mo(e,t,n){try{n?.throwIfAborted();let o=await zMo(e,`${UMo}/api/auth/z/login`,{method:\"POST\"})}catch{}}",
+  ];
+  const resto = [
+    "const s={async deleteIfValue(_,v){let b=$B(_),k=Cxe(v),x=!1;return await c(async I=>{let A=I[b];A===void 0||await o.decrypt(A)!==k||(delete I[b],x=!0)}),x}};",
+    "Mat();Zcl();async function Zcl(){}",
+  ];
+  const source = [...marcas, ...resto].join("\n");
+  const patched = launcher.patchSource(source);
+  assert.doesNotMatch(patched, /persistedBusiness|invalidateBusiness/);
+  assert.match(patched, /saveIfValue/);
+  assert.match(patched, /runBundleMain\(Zcl\)/);
+  assert.match(patched, /businessToken4x\(i\.accessToken,e\.locationStore,\(\$t\)=>\$Mo\(e\.httpClient,\$t\)\)/);
+  for (const marca of marcas) {
+    assert.throws(() => launcher.patchSource(source.replace(marca, "")), /patch drift: business request/);
+  }
+  assert.throws(() => launcher.patchSource(source.replace("Mat();Zcl();", "")), /patch drift: async bundle lifecycle/);
+});
+
 test("candidate preserva os caminhos estáveis do launcher e da admissão", () => {
   const candidate = fs.readFileSync(path.join(__dirname, "..", "bin", "zcode-cli-auth-candidate"), "utf8");
   assert.match(candidate, /\$HOME\/\.local\/bin\/zcode_headless_admit\.py/);
@@ -513,6 +536,22 @@ test("launcher aplica Start Plan só com opt-in e falha com drift próprio", () 
     () => launcher.patchSource(duplicated, { startPlan: true }),
     (error) => error instanceof Error && error.message === "auth launcher start-plan drift",
   );
+});
+
+test("Start Plan com variável renomeada usa o fallback por forma e roda", async () => {
+  const base = launcher.PATCHES.map(([, needle]) => needle).join("\n");
+  const msg = "`Standalone Account Provider \\u8BF7\\u6C42\\u8EAB\\u4EFD\\u65E0\\u6548: ${u}`";
+  const fn = `async function hdr(c,e){let u=c.providerId.trim(),p=c.accountAccess;if(!p||p.mode!=="individual-coding-plan")throw new Error(${msg});let h=(await e.load("k"))?.trim();return{plano:h}}`;
+  const src = `${base}\n${launcher.START_PLAN_PATCHES[0][1]}\n${fn}`;
+  const patched = launcher.patchSource(src, { startPlan: true });
+  const hdr = new Function(`${patched.slice(patched.indexOf("async function hdr"))};return hdr`)();
+  const store = { load: async (k) => (k === "zcodejwttoken" ? " jwt-sintetico " : "plano-pago") };
+  assert.deepEqual(await hdr({ providerId: "x", accountAccess: { mode: "start-plan" } }, store),
+    { headersApplied: true, requestAuth: { apiKey: "jwt-sintetico" } });
+  assert.deepEqual(await hdr({ providerId: "x", accountAccess: { mode: "individual-coding-plan" } }, store), { plano: "plano-pago" });
+  await assert.rejects(hdr({ providerId: "x", accountAccess: { mode: "team" } }, store), /Standalone Account Provider/);
+  await assert.rejects(hdr({ providerId: "x", accountAccess: { mode: "start-plan" } }, { load: async () => "" }), /project_token_login_required/);
+  assert.throws(() => launcher.patchSource(`${src}\n${fn}`, { startPlan: true }), /start-plan drift/);
 });
 
 test("fixture executável exercita a autenticação Start Plan inserida no bundle", async () => {
