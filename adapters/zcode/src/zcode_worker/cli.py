@@ -1055,6 +1055,8 @@ def run_task(args: SimpleNamespace, task: str, *, db_path=None, runner=None, eve
                         features.mark_start_plan_unavailable("quota", until=_probe_error_until(_probe_error))
                     elif _probe_code == "start_plan_drift":
                         features.mark_start_plan_unavailable("drift")
+                    elif _probe_code == "start_plan_mismatch":
+                        features.mark_start_plan_unavailable("mismatch")
                     else:
                         raise
                     if not features.paid_allowed():
@@ -1098,11 +1100,24 @@ def run_task(args: SimpleNamespace, task: str, *, db_path=None, runner=None, eve
             except features.FeatureError as _error:
                 _is_start = getattr(args, "_provider", None) == features.START_PLAN_PROVIDER_ID
                 _code = getattr(_error, "code", None)
-                if not _is_start or _code not in ("start_plan_drift", "quota", "rate_limit"):
+                if not _is_start or _code not in ("start_plan_drift", "start_plan_mismatch", "quota", "rate_limit"):
                     raise
                 if _code == "start_plan_drift":
                     features.mark_start_plan_unavailable("drift")
                     _fallback = "drift"
+                elif _code == "start_plan_mismatch":
+                    # A sessão divergente já rodou (e foi apagada): sem liberação do
+                    # pago, exit 75 e o roteador confere os arquivos antes de seguir;
+                    # com liberação, efeitos são tratados de forma conservadora.
+                    features.mark_start_plan_unavailable("mismatch")
+                    _fallback = "mismatch"
+                    if not features.paid_allowed():
+                        raise features.paid_blocked_error(_fallback) from _error
+                    if args.mode != "plan" and _start_attempt_had_effects(args.cwd, start_ms, db_path=db_path):
+                        raise features.FeatureError(
+                            "Start Plan divergente durante a fatia; revise o diff e relance (a próxima chamada usa o plano)",
+                            "start_plan_exhausted",
+                        ) from _error
                 else:
                     # rate_limit: marcador transitório; quota: marcador com reset.
                     if _code == "rate_limit":

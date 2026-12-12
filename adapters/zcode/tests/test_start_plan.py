@@ -155,14 +155,14 @@ def test_block_quota_ignores_invalid_until(tmp_path):
         assert (s / features.START_PLAN_MARKER).read_text(encoding="utf-8") == "2026-10-15T13:25:00 quota\n"
 
 
-def test_block_drift_and_mismatch_recheck_5_minutes(tmp_path):
+def test_block_drift_recheck_5_minutes_and_mismatch_60(tmp_path):
     s = tmp_path / "state"
     now = datetime.datetime(2026, 10, 15, 13, 20)
-    for reason in ("drift", "mismatch"):
+    for reason, until, before in (("drift", "13:25", 4), ("mismatch", "14:20", 59)):
         features.mark_start_plan_unavailable(reason, now=now, state_dir=s)
-        assert (s / features.START_PLAN_MARKER).read_text(encoding="utf-8") == f"2026-10-15T13:25:00 {reason}\n"
-        assert features.start_plan_blocked(now=datetime.datetime(2026, 10, 15, 13, 24), state_dir=s) is True
-        assert features.start_plan_blocked(now=datetime.datetime(2026, 10, 15, 13, 25), state_dir=s) is False
+        assert (s / features.START_PLAN_MARKER).read_text(encoding="utf-8") == f"2026-10-15T{until}:00 {reason}\n"
+        assert features.start_plan_blocked(now=now + datetime.timedelta(minutes=before), state_dir=s) is True
+        assert features.start_plan_blocked(now=now + datetime.timedelta(minutes=before + 1), state_dir=s) is False
 
 def test_blocked_malformed_not_blocked(tmp_path, monkeypatch):
     s = tmp_path / "state"
@@ -1101,3 +1101,65 @@ def test_edit_start_quota_with_effects_is_exhausted(tmp_path, monkeypatch):
     result, code, calls = _run_edit_start_quota(tmp_path, monkeypatch, tools=(("Write", 0),))
     assert code == 1 and result["error"]["code"] == "start_plan_exhausted"
     assert calls == {"start": 1, "paid": 0}
+
+
+# --- Start Plan ignorado pelo CLI: sessão roda noutra seleção (ex.: GLM-5.4/max pago) ---
+
+def _make_paid_default_db(db, session="sess_1"):
+    # time_created maior que o da fixture: vence o "order by time_created desc".
+    connection = sqlite3.connect(db)
+    connection.execute("create table if not exists session_entry(session_id text, type text, time_created int, data text)")
+    data = {"modelSelection": {"providerId": base.PROVIDER_ID, "modelId": "GLM-5.4", "options": {"reasoningLevel": "max"}}}
+    connection.execute("insert into session_entry values (?, ?, ?, ?)", (session, "runtime/model_selection", 2, json.dumps(data)))
+    connection.commit()
+    connection.close()
+
+
+def test_verify_effective_start_plan_other_selection_is_mismatch(tmp_path):
+    db = tmp_path / "db.sqlite"
+    _make_paid_default_db(db)
+    with pytest.raises(features.FeatureError) as raised:
+        features.verify_effective({"sessionId": "sess_1"}, "glm-5.3-flash", "high", db_path=db,
+                                  provider=features.START_PLAN_PROVIDER_ID)
+    assert raised.value.code == "start_plan_mismatch"
+    # Fora do Start Plan a divergência continua sendo falha comum.
+    with pytest.raises(features.FeatureError) as raised:
+        features.verify_effective({"sessionId": "sess_1"}, "glm-5.3-flash", "high", db_path=db)
+    assert raised.value.code != "start_plan_mismatch"
+
+
+def test_start_plan_other_selection_without_paid_returns_75(tmp_path, monkeypatch):
+    monkeypatch.delenv("ZCODE_WORKER_ALLOW_PAID", raising=False)
+    _make_paid_default_db(tmp_path / "db.sqlite")
+    ok = (0, '{"sessionId":"sess_1","response":"ok"}', "")
+    result, code, calls = _run_with_mocks(tmp_path, monkeypatch, mode="plan", responses=[ok])
+    assert code == 75 and result["error"]["code"] == "quota" and calls["n"] == 1
+    assert (Path(base.STATE) / features.START_PLAN_MARKER).read_text(encoding="utf-8").endswith(" mismatch\n")
+
+
+def test_start_plan_other_selection_with_paid_reruns_on_paid(tmp_path, monkeypatch):
+    db = tmp_path / "db.sqlite"
+    _make_paid_default_db(db)
+    make_selection_db(db, session="sess_2")
+    responses = [(0, '{"sessionId":"sess_1","response":"ok"}', ""), (0, '{"sessionId":"sess_2","response":"ok"}', "")]
+    result, code, calls = _run_with_mocks(tmp_path, monkeypatch, mode="plan", responses=responses)
+    assert code == 0 and result["startPlanFallback"] == "mismatch"
+    assert calls["providers"] == [features.START_PLAN_PROVIDER_ID, base.PROVIDER_ID]
+
+
+def test_start_plan_other_selection_edit_with_effects_exhausts(tmp_path, monkeypatch):
+    _make_paid_default_db(tmp_path / "db.sqlite")
+    monkeypatch.setattr(cli, "_start_attempt_had_effects", lambda *a, **k: True)
+    ok = (0, '{"sessionId":"sess_1","response":"ok"}', "")
+    result, code, calls = _run_with_mocks(tmp_path, monkeypatch, mode="edit", responses=[ok])
+    assert result["error"]["code"] == "start_plan_exhausted" and calls["n"] == 1
+
+
+def test_probe_edit_mismatch_code_marks(tmp_path, monkeypatch):
+    result, code, _, _ = _run_probe_integration(
+        tmp_path, monkeypatch,
+        probe_side=features.FeatureError("x", "start_plan_mismatch"),
+        main_ok_provider=base.PROVIDER_ID,
+    )
+    assert code == 0 and result["startPlanFallback"] == "probe"
+    assert (Path(base.STATE) / features.START_PLAN_MARKER).read_text(encoding="utf-8").endswith(" mismatch\n")

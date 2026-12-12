@@ -42,6 +42,9 @@ START_PLAN_BUSY_MINUTES = 2
 # Sem regra de horário: disponibilidade é detectada na tentativa; quando não
 # há horário de volta confiável, recheca em pouco tempo.
 START_PLAN_RECHECK_MINUTES = 5  # cota sem reset informado: volta a tentar o Start logo
+# Start Plan ignorado pelo CLI = pacote não contratado ("not-entitled"): estado
+# longo; cada recheck roda uma sessão paga descartada, então espaça mais.
+START_PLAN_MISMATCH_MINUTES = 60
 START_PLAN_MAX_BLOCK_DAYS = 7
 START_PLAN_MARKER = "start-plan-unavailable"
 START_PLAN_OK_MARKER = "start-plan-ok"
@@ -305,6 +308,8 @@ def mark_start_plan_unavailable(
         current = now or datetime.datetime.now()
         if reason in {"rate_limit", "refused"}:
             until_dt = current + datetime.timedelta(minutes=START_PLAN_BUSY_MINUTES)
+        elif reason == "mismatch":
+            until_dt = current + datetime.timedelta(minutes=START_PLAN_MISMATCH_MINUTES)
         elif (
             isinstance(until, datetime.datetime)
             and until.tzinfo is None
@@ -750,6 +755,10 @@ def verify_effective(
             and actual.get("effort") == expected.get("effort")
         ):
             return actual
+        if expected.get("providerId") == START_PLAN_PROVIDER_ID and actual.get("providerId") != START_PLAN_PROVIDER_ID:
+            # O CLI ignorou o Start Plan e rodou noutra seleção (ex.: default do
+            # plano pago): indisponibilidade do Start, não falha da fatia.
+            raise FeatureError("Start Plan não aplicado pelo ZCode (seleção divergente)", "start_plan_mismatch")
         raise FeatureError("seleção efetiva ausente ou divergente")
     return actual
 
