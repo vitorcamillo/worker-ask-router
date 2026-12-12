@@ -1370,7 +1370,7 @@ _MODELOS_PADRAO = {
     "zcode": ("glm-5.3-flash", "high"),
     "muse": ("muse-spark-1.3-contributor", "high"),
     # O wrapper aplica esse par quando os argumentos nao sao informados.
-    "codex": ("gpt-6-luna", "high"),
+    "codex": ("gpt-6.3-astra", "low"),
     "claude": ("haiku", None),
     "opencode": ("auto", "high"),
 }

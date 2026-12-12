@@ -182,10 +182,10 @@ def test_modelos_flag_json_sem_catalogo(tmp_path, monkeypatch, capsys):
     assert zcode["wrapper"] == "zcode-worker"
     assert dados["provedores"]["muse"]["modelo"] == "muse-spark-1.4"
     assert dados["provedores"]["muse"]["esforco"] == "high"
-    assert dados["provedores"]["codex"]["modelo"] == "gpt-6-luna"
-    assert dados["provedores"]["codex"]["esforco"] == "high"
+    assert dados["provedores"]["codex"]["modelo"] == "gpt-6.3-astra"
+    assert dados["provedores"]["codex"]["esforco"] == "low"
     assert dados["provedores"]["codex"]["padrao"] == {
-        "modelo": "gpt-6-luna", "esforco": "high"}
+        "modelo": "gpt-6.3-astra", "esforco": "low"}
     assert dados["provedores"]["codex"]["escolhido"] is False
     assert dados["provedores"]["claude"]["modelo"] == "haiku"
 

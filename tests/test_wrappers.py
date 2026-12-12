@@ -452,9 +452,9 @@ class CodexAskContratoTest(WrapperTestBase):
         proc = self.run_wrapper("codex-ask", ["--cwd", self.cwd, "--mode", "plan", "triagem"])
         self.assertEqual(proc.returncode, 0, proc.stderr)
         argv = self.captures("codex")[0]["argv"]
-        self.assertEqual(self.flag(argv, "-m"), "gpt-6-luna")
+        self.assertEqual(self.flag(argv, "-m"), "gpt-6.3-astra")
         self.assertEqual(self.flag(argv, "-s"), "read-only")
-        self.assertEqual(self.flag(argv, "-c"), "model_reasoning_effort=high")
+        self.assertEqual(self.flag(argv, "-c"), "model_reasoning_effort=low")
 
     def test_plan_aceita_model_e_effort_explicitos(self):
         proc = self.run_wrapper(
@@ -471,8 +471,8 @@ class CodexAskContratoTest(WrapperTestBase):
             "codex-ask", ["--cwd", self.cwd, "--model", "gpt-6.1-sol", "--effort", "low", "tarefa"])
         self.assertEqual(proc.returncode, 0, proc.stderr)
         argv = self.captures("codex")[0]["argv"]
-        self.assertEqual(self.flag(argv, "-m"), "gpt-6.1-sol")
-        self.assertEqual(self.flag(argv, "-c"), "model_reasoning_effort=medium")
+        self.assertEqual(self.flag(argv, "-m"), "gpt-6.3-astra")
+        self.assertEqual(self.flag(argv, "-c"), "model_reasoning_effort=high")
 
     def test_effort_invalido_exit_1_sem_chamar_cli(self):
         proc = self.run_wrapper(
@@ -493,12 +493,12 @@ class CodexAskContratoTest(WrapperTestBase):
         proc = self.run_wrapper("codex-ask", ["--cwd", self.cwd, task])
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("resposta stub codex", proc.stdout)
-        self.assertIn("modo=review gpt-6.1-sol", proc.stdout)
+        self.assertIn("modo=review gpt-6.3-astra", proc.stdout)
         chamadas = self.captures("codex")
         self.assertEqual(len(chamadas), 1)
         argv = chamadas[0]["argv"]
-        self.assertEqual(self.flag(argv, "-m"), "gpt-6.1-sol")
-        self.assertEqual(self.flag(argv, "-c"), "model_reasoning_effort=medium")
+        self.assertEqual(self.flag(argv, "-m"), "gpt-6.3-astra")
+        self.assertEqual(self.flag(argv, "-c"), "model_reasoning_effort=high")
         self.assertEqual(self.flag(argv, "-s"), "read-only")
         self.assertEqual(self.flag(argv, "-C"), self.cwd)
         self.assert_contract_prefixed(argv[-1], task)
@@ -513,9 +513,9 @@ class CodexAskContratoTest(WrapperTestBase):
             "codex-ask", ["--cwd", self.cwd, "--mode", "write", task])
         self.assertEqual(proc.returncode, 0, proc.stderr)
         argv = self.captures("codex")[0]["argv"]
-        self.assertEqual(self.flag(argv, "-m"), "gpt-6-luna")
+        self.assertEqual(self.flag(argv, "-m"), "gpt-6.3-astra")
         self.assertEqual(self.flag(argv, "-s"), "workspace-write")
-        self.assertEqual(self.flag(argv, "-c"), "model_reasoning_effort=high")
+        self.assertEqual(self.flag(argv, "-c"), "model_reasoning_effort=low")
         self.assert_contract_prefixed(argv[-1], task)
 
     def test_qa_indisponivel_exit_75_sem_chamar_cli(self):

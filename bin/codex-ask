@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Chama o Codex NATIVO (plano ChatGPT) a partir de outra plataforma (Claude Code, ZCode...).
 #
-#   codex-ask --cwd <dir> "revise o diff atual"               # review: gpt-6.1-sol medium, SO LEITURA
-#   codex-ask --cwd <dir> --mode write "implemente X; teste: Y" # write: gpt-6-luna high, edita no workspace
+#   codex-ask --cwd <dir> "revise o diff atual"               # review: gpt-6.3-astra high, SO LEITURA
+#   codex-ask --cwd <dir> --mode write "implemente X; teste: Y" # write: gpt-6.3-astra low, edita no workspace
 #
 # Degraus quando a cota nativo acaba (na ordem):
 #   1. Review: cai para o Claude Opus 5.5 esforco medium, so leitura. Pula para o proximo
 #      degrau se sair 75 (limite) ou com erro de modelo indisponivel/sobrecarregado.
 #      REVIEW_FALLBACK_MODEL troca o modelo (padrao claude-opus-5-5);
 #      REVIEW_FALLBACK_CHAIN="modelo[:esforco] ..." sobrescreve a cadeia inteira.
-#   (Revisor principal: gpt-6.1-sol esforco medium; REVIEW_SOL_MODEL e REVIEW_EFFORT trocam.)
+#   (Revisor principal: gpt-6.3-astra esforco high; REVIEW_SOL_MODEL e REVIEW_EFFORT trocam.)
 #   2. Review: Muse wonder high via muse-ask --mode plan, variante SEM contributor (revisao
 #      roda em qualquer repo, inclusive de cliente). REVIEW_MUSE_MODEL/REVIEW_MUSE_EFFORT trocam,
 #      REVIEW_MUSE_DISABLE=1 pula. Qualquer falha passa para o proximo degrau.
@@ -55,9 +55,9 @@ case "$effort" in
 esac
 
 case "$mode" in
-  plan) args=(-m "${model:-gpt-6-luna}" -c "model_reasoning_effort=${effort:-high}" -s read-only) ;;
-  review) args=(-m "${REVIEW_SOL_MODEL:-gpt-6.1-sol}" -c "model_reasoning_effort=${REVIEW_EFFORT:-medium}" -s read-only) ;;
-  write)  args=(-m "${model:-gpt-6-luna}" -c "model_reasoning_effort=${effort:-high}" -s workspace-write) ;;
+  plan) args=(-m "${model:-gpt-6.3-astra}" -c "model_reasoning_effort=${effort:-low}" -s read-only) ;;
+  review) args=(-m "${REVIEW_SOL_MODEL:-gpt-6.3-astra}" -c "model_reasoning_effort=${REVIEW_EFFORT:-high}" -s read-only) ;;
+  write)  args=(-m "${model:-gpt-6.3-astra}" -c "model_reasoning_effort=${effort:-low}" -s workspace-write) ;;
   # qa: indisponivel por desenho (bloco abaixo): o Codex executa o shell pelo
   # /bin/bash absoluto, sem prefixo, e rede fechada exigiria proxy (proibido).
   qa)     args=() ;;
