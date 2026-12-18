@@ -48,6 +48,8 @@ _INTERRUPTED = False
 # Log JSONL de execucoes (runs.jsonl): uma linha por execucao que chega a cadeia.
 # Nunca recebe prompt, spec, stdout ou stderr dos workers, so metricas.
 _RUN = None
+_ESTADO = None  # estado publicado em <state_dir>/ativos/<pid>.json; None ate a primeira publicacao
+_ESTADO_FAXINA = False
 _ISO = None  # isolamento da invocação: {"wi": módulo, "deps": Deps, "session": Session}; None = direto
 _RUN_T0 = None
 _RUN_WRITTEN = False
@@ -313,6 +315,14 @@ def _emit_executor_start(name, mode, model=None):
                 _RUN.pop(key, None)
         except Exception:
             pass
+    passo = 0
+    if _RUN is not None:
+        try:
+            passo = sum(1 for a in _RUN.get("attempts", [])
+                        if isinstance(a, dict) and a.get("event") == "start")
+        except Exception:
+            passo = 0
+    _publicar_estado(fase="executando", executor=name, modelo=model, passo=passo)
     if _event_fd() is not None:
         _event("executor_start", None, executor=name, mode=mode, model=model)
         return
@@ -408,6 +418,117 @@ def ensure_state_dir(create=True):
     except OSError:
         raise RuntimeError("falha ao ajustar permissoes do estado")
     return sd
+
+
+def _ativos_dir():
+    return _state_dir() / "ativos"
+
+
+def _faxina_ativos(ativos):
+    """Apaga `.json` numericos de processos mortos; nomes nao numericos ficam."""
+    try:
+        vistos = 0
+        with os.scandir(str(ativos)) as it:
+            for entry in it:
+                name = entry.name
+                if not name.endswith(".json"):
+                    continue
+                vistos += 1
+                if vistos > 200:
+                    break
+                base = name[:-len(".json")]
+                if not base.isdigit():
+                    continue
+                try:
+                    pid = int(base)
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    try:
+                        os.unlink(entry.path)
+                    except Exception:
+                        pass
+                except PermissionError:
+                    pass
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def _publicar_estado(**campos):
+    """Publica o estado da execucao real em `<state_dir>/ativos/<pid>.json`."""
+    global _ESTADO, _ESTADO_FAXINA
+    try:
+        if _RUN is None or _RUN.get("event") == "redo":
+            return
+        if _ESTADO is None:
+            _ESTADO = {
+                "schema": 1,
+                "pid": os.getpid(),
+                "run_id": _RUN.get("run_id"),
+                "task_id": _RUN.get("task_id"),
+                "orchestrator": _RUN.get("orchestrator"),
+                "mode": _RUN.get("mode"),
+                "cwd": _RUN.get("cwd"),
+                "inicio": time.time(),
+                "atualizado": None,
+                "fase": "iniciando",
+                "executor": None,
+                "modelo": None,
+                "passo": 0,
+                "cadeia": [],
+            }
+        _ESTADO.update(campos)
+        _ESTADO["atualizado"] = time.time()
+
+        ensure_state_dir(create=True)
+        ativos = _ativos_dir()
+        if ativos.is_symlink():
+            return
+        if not ativos.exists():
+            ativos.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if ativos.is_symlink() or not ativos.is_dir():
+            return
+        os.chmod(ativos, 0o700)
+        if not _ESTADO_FAXINA:
+            _ESTADO_FAXINA = True
+            _faxina_ativos(ativos)
+        raw = (json.dumps(_ESTADO, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        fd, tmp = tempfile.mkstemp(dir=str(ativos), prefix=".tmp-")
+        try:
+            os.fchmod(fd, 0o600)
+            _write_all(fd, raw)
+            os.close(fd)
+            fd = -1
+            os.replace(tmp, str(ativos / f"{os.getpid()}.json"))
+        except Exception:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except Exception:
+                    pass
+            try:
+                os.unlink(tmp)
+            except Exception:
+                pass
+            raise
+    except Exception:
+        pass
+
+
+def _remover_estado():
+    """Remove o estado do processo atual; zera `_ESTADO` mesmo em falha."""
+    global _ESTADO
+    try:
+        estado, _ESTADO = _ESTADO, None
+        if estado is None or estado.get("pid") != os.getpid():
+            return
+        ativos = _ativos_dir()
+        if ativos.is_symlink():
+            return
+        os.unlink(ativos / f"{os.getpid()}.json")
+    except Exception:
+        pass
 
 
 def _open_nofollow(path, flags, mode=0o600):
@@ -2197,6 +2318,7 @@ def _main_impl(argv=None):
         "attempts": [],
     }
     _RUN_T0 = time.monotonic()
+    _publicar_estado(fase="iniciando", cadeia=[nome for _, nome in chain])
     start = _RUN_T0
     deadline = start + args.timeout
     had_timeout = False
@@ -2542,6 +2664,7 @@ def main(argv=None):
                 _write_run(0)
     finally:
         _iso_shutdown()
+        _remover_estado()
         signal.signal(signal.SIGINT, prev_int)
         signal.signal(signal.SIGTERM, prev_term)
 
