@@ -178,9 +178,19 @@ def resolve_mode(cwd, environ=None) -> str:
     val = str(env.get(_ENV_MODE, "")).strip().lower()
     if val in _MODOS:
         return val
-    for base in _marker_dirs(cwd):
+    dirs = _marker_dirs(cwd)
+    for base in dirs:
         val = _read_marker(base / _MARKER)
         if val in _MODOS:
+            if base != dirs[0]:
+                # Um .git vazio não autoriza herdar marcadores dos ancestrais.
+                try:
+                    top = _git(["rev-parse", "--show-toplevel"], str(dirs[0]))
+                except IsolationError:
+                    return "off"
+                root = os.fsdecode(top.stdout).removesuffix("\n")
+                if top.returncode or root != os.path.realpath(dirs[-1]):
+                    return "off"
             return val
     return "off"
 
