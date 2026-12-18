@@ -663,12 +663,16 @@ gira_conta() { # gira_conta <cota|pre> <label_da_tentativa>; rc 0 = pode repetir
 vagas_arq="${OPENCODE_ASK_VAGAS_ARQ:-$HOME/.config/opencode-ask/vagas}"
 vagas_atuais() {
   local v=""
-  if [ -n "${OPENCODE_ASK_SLOTS:-}" ]; then echo "$OPENCODE_ASK_SLOTS"; return; fi
-  [ -r "$vagas_arq" ] && read -r v < "$vagas_arq"
-  if [[ "$v" =~ ^[1-8]$ ]]; then echo "$v"; else echo 2; fi
+  if [ -n "${OPENCODE_ASK_SLOTS:-}" ]; then printf '%s\n' "$OPENCODE_ASK_SLOTS"; return; fi
+  # EOF antes de 4 bytes é esperado. NUL ou 4 bytes invalidam o arquivo.
+  if [ -r "$vagas_arq" ] && LC_ALL=C IFS= read -r -d '' -n 4 v < "$vagas_arq"; then
+    echo 2; return
+  fi
+  local formato=$'^([1-8])(\r?\n)?$'
+  if [[ "$v" =~ $formato ]]; then echo "${BASH_REMATCH[1]}"; else echo 2; fi
 }
 slots="$(vagas_atuais)" espera="${OPENCODE_ASK_WAIT:-900}" teto="${OPENCODE_ASK_MEM:-1500M}"
-[[ "$slots" =~ ^[1-8]$ ]] || { echo "opencode-ask: OPENCODE_ASK_SLOTS invalido: $slots (1-8)" >&2; exit 1; }
+[[ "${OPENCODE_ASK_SLOTS:-$slots}" =~ ^[1-8]$ ]] || { echo "opencode-ask: OPENCODE_ASK_SLOTS invalido: $slots (1-8)" >&2; exit 1; }
 [[ "$espera" =~ ^[0-9]+$ ]] || { echo "opencode-ask: OPENCODE_ASK_WAIT invalido: $espera" >&2; exit 1; }
 [[ "$teto" =~ ^[0-9]+[KMG]$ ]] || { echo "opencode-ask: OPENCODE_ASK_MEM invalido: $teto (ex.: 1500M)" >&2; exit 1; }
 pega_vaga() { # segura uma vaga no fd 8 ate o fim do processo; 75 se esgotar a espera

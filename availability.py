@@ -9,6 +9,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -315,25 +316,20 @@ def _slots_opencode():
     """Vagas do opencode-ask: arquivos flock em /tmp (ou dir alternativo)."""
     try:
         raw = os.environ.get("OPENCODE_ASK_SLOTS")
-        max_slots = 2
-        if raw is None:
-            # Mesmo arquivo que o opencode-ask relê (painel-workers grava); 1-8, senão 2.
+        if raw:
+            if len(raw) != 1 or raw not in "12345678":
+                return None
+            max_slots = int(raw)
+        else:
             arq = os.environ.get("OPENCODE_ASK_VAGAS_ARQ") or os.path.expanduser(
                 "~/.config/opencode-ask/vagas")
+            # Um dígito e LF ou CRLF opcionais. O quarto byte já indica excesso.
             try:
-                with open(arq, encoding="utf-8") as fonte:
-                    lido = fonte.readline().strip()
+                with open(arq, "rb") as fonte:
+                    lido = fonte.read(4)
             except OSError:
-                lido = ""
-            if lido in {str(n) for n in range(1, 9)}:
-                max_slots = int(lido)
-        else:
-            try:
-                value = int(raw)
-            except ValueError:
-                value = 0
-            if 1 <= value <= 16:
-                max_slots = value
+                lido = b""
+            max_slots = int(lido) if re.fullmatch(rb"[1-8](?:\r?\n)?", lido) else 2
         base_dir = os.environ.get("WORKER_ASK_OPENCODE_VAGA_DIR") or "/tmp"
         uid = os.getuid()
         busy = 0
