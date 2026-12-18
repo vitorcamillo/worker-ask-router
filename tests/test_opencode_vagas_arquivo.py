@@ -1,5 +1,6 @@
 """opencode-ask: vagas vindas do arquivo do painel, relidas a cada volta da espera."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -49,6 +50,19 @@ def test_paridade_vagas(tmp_path, monkeypatch, dados, env, esperado):
     else:
         assert feito.returncode == 0, feito.stderr
         assert int(feito.stdout) == sonda["max"] == esperado, (dados, env)
+
+
+def test_fifo_sem_dados_usa_duas_vagas(tmp_path):
+    arq = tmp_path / "vagas"
+    os.mkfifo(arq)
+    feito = _executa(tmp_path, 'OPENCODE_ASK_WAIT=0\n' + _trecho() + '\necho "$slots"')
+    assert feito.returncode == 0 and feito.stdout == "2\n"
+    sonda = subprocess.run(
+        [sys.executable, "-B", "-c", 'import availability as av; print(av.slots("opencode-ask")["max"])'],
+        cwd=SCRIPT.parent.parent, timeout=5, capture_output=True, text=True,
+        env={"OPENCODE_ASK_VAGAS_ARQ": str(arq), "WORKER_ASK_OPENCODE_VAGA_DIR": str(tmp_path)},
+    )
+    assert sonda.returncode == 0 and sonda.stdout == "2\n", sonda.stderr
 
 
 def test_espera_rele_a_cada_volta(tmp_path):

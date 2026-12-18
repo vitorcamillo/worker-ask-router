@@ -186,13 +186,15 @@ def resolve_mode(cwd, environ=None) -> str:
                 # Um .git vazio não autoriza herdar marcadores dos ancestrais.
                 try:
                     top = _git(["rev-parse", "--show-toplevel"], str(dirs[0]))
+                    if top.returncode:
+                        raise IsolationError("isolamento: falha ao obter a raiz do Git")
                 except IsolationError:
                     # Falha operacional do Git: no modo estrito, não roda sem isolamento.
                     if str(env.get("WORKER_ASK_ISOLATION_STRICT", "")).strip() == "1":
                         raise
                     return "off"
                 root = os.fsdecode(top.stdout).removesuffix("\n")
-                if top.returncode or root != os.path.realpath(dirs[-1]):
+                if root != os.path.realpath(dirs[-1]):
                     return "off"
             return val
     return "off"

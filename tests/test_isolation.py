@@ -86,11 +86,14 @@ def test_resolve_mode_git_vazio_nao_herda_marcador_do_pai(repo):
     assert wi.resolve_mode(str(sub / "dentro"), {}) == "off"
 
 
-def test_resolve_mode_falha_do_git_estrito_levanta(repo, monkeypatch):
+@pytest.mark.parametrize("rc", [None, 128])
+def test_resolve_mode_falha_do_git_estrito_levanta(repo, monkeypatch, rc):
     (repo / ".worker-ask-isolation").write_text("write\n", encoding="utf-8")
     (repo / "pkg").mkdir()
 
     def falha(*a, **k):
+        if rc is not None:
+            return subprocess.CompletedProcess(["git"], rc, stdout=b"")
         raise wi.IsolationError("git indisponível")
 
     monkeypatch.setattr(wi, "_git", falha)

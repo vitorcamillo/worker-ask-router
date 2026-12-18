@@ -325,10 +325,12 @@ def _slots_opencode():
                 "~/.config/opencode-ask/vagas")
             # Um dígito e LF ou CRLF opcionais. O quarto byte já indica excesso.
             try:
-                with open(arq, "rb") as fonte:
-                    lido = fonte.read(4)
-            except OSError:
                 lido = b""
+                if os.path.isfile(arq):
+                    with open(arq, "rb") as fonte:
+                        lido = fonte.read(4)
+            except OSError:
+                pass
             max_slots = int(lido) if re.fullmatch(rb"[1-8](?:\r?\n)?", lido) else 2
         base_dir = os.environ.get("WORKER_ASK_OPENCODE_VAGA_DIR") or "/tmp"
         uid = os.getuid()

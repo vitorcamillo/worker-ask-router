@@ -665,7 +665,7 @@ vagas_atuais() {
   local v=""
   if [ -n "${OPENCODE_ASK_SLOTS:-}" ]; then printf '%s\n' "$OPENCODE_ASK_SLOTS"; return; fi
   # EOF antes de 4 bytes é esperado. NUL ou 4 bytes invalidam o arquivo.
-  if [ -r "$vagas_arq" ] && LC_ALL=C IFS= read -r -d '' -n 4 v < "$vagas_arq"; then
+  if [ -f "$vagas_arq" ] && [ -r "$vagas_arq" ] && LC_ALL=C IFS= read -r -d '' -n 4 v < "$vagas_arq"; then
     echo 2; return
   fi
   local formato=$'^([1-8])(\r?\n)?$'
