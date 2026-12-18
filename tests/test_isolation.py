@@ -78,6 +78,27 @@ def test_resolve_mode_fora_de_git_le_so_o_proprio_cwd(tmp_path):
     assert wi.resolve_mode(str(filho), {}) == "off"
 
 
+def test_resolve_mode_git_vazio_nao_herda_marcador_do_pai(repo):
+    sub = repo / "sub"
+    (sub / "dentro").mkdir(parents=True)
+    (sub / ".git").mkdir()  # .git vazio: não é repositório válido
+    (sub / ".worker-ask-isolation").write_text("all\n", encoding="utf-8")
+    assert wi.resolve_mode(str(sub / "dentro"), {}) == "off"
+
+
+def test_resolve_mode_falha_do_git_estrito_levanta(repo, monkeypatch):
+    (repo / ".worker-ask-isolation").write_text("write\n", encoding="utf-8")
+    (repo / "pkg").mkdir()
+
+    def falha(*a, **k):
+        raise wi.IsolationError("git indisponível")
+
+    monkeypatch.setattr(wi, "_git", falha)
+    assert wi.resolve_mode(str(repo / "pkg"), {}) == "off"
+    with pytest.raises(wi.IsolationError):
+        wi.resolve_mode(str(repo / "pkg"), {"WORKER_ASK_ISOLATION_STRICT": "1"})
+
+
 # ---- 2. slot_count ----
 
 

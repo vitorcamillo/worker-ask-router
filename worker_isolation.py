@@ -173,7 +173,7 @@ def _head_sha(real_top: str) -> str:
 
 
 def resolve_mode(cwd, environ=None) -> str:
-    """Resolve "off"/"write"/"all": ambiente primeiro, depois arquivo marcador; nunca levanta."""
+    """Resolve "off"/"write"/"all": ambiente primeiro, depois arquivo marcador; só levanta com WORKER_ASK_ISOLATION_STRICT=1 e Git falhando."""
     env = os.environ if environ is None else environ
     val = str(env.get(_ENV_MODE, "")).strip().lower()
     if val in _MODOS:
@@ -187,6 +187,9 @@ def resolve_mode(cwd, environ=None) -> str:
                 try:
                     top = _git(["rev-parse", "--show-toplevel"], str(dirs[0]))
                 except IsolationError:
+                    # Falha operacional do Git: no modo estrito, não roda sem isolamento.
+                    if str(env.get("WORKER_ASK_ISOLATION_STRICT", "")).strip() == "1":
+                        raise
                     return "off"
                 root = os.fsdecode(top.stdout).removesuffix("\n")
                 if top.returncode or root != os.path.realpath(dirs[-1]):
