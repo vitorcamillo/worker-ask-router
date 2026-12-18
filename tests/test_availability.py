@@ -147,6 +147,7 @@ def test_slots_opencode(tmp_path, monkeypatch):
     monkeypatch.delenv("WORKER_ASK_SLOT_PROBE", raising=False)
     monkeypatch.delenv("OPENCODE_ASK_SLOTS", raising=False)
     monkeypatch.setenv("WORKER_ASK_OPENCODE_VAGA_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENCODE_ASK_VAGAS_ARQ", str(tmp_path / "sem-arquivo"))
     assert av.slots("opencode-ask") == {"active": 0, "max": 2, "free": True, "pids": []}
     vaga = tmp_path / f"opencode-ask-{os.getuid()}.vaga1"
     fd = os.open(vaga, os.O_CREAT | os.O_RDWR, 0o600)
@@ -159,6 +160,22 @@ def test_slots_opencode(tmp_path, monkeypatch):
     finally:
         os.close(fd)
     assert av.slots("opencode-ask") == {"active": 0, "max": 1, "free": True, "pids": []}
+
+
+def test_slots_opencode_le_arquivo_de_vagas(tmp_path, monkeypatch):
+    """Sem OPENCODE_ASK_SLOTS vale o arquivo do painel (1-8); inválido volta a 2; env vence."""
+    monkeypatch.delenv("WORKER_ASK_SLOT_PROBE", raising=False)
+    monkeypatch.delenv("OPENCODE_ASK_SLOTS", raising=False)
+    monkeypatch.setenv("WORKER_ASK_OPENCODE_VAGA_DIR", str(tmp_path))
+    arq = tmp_path / "vagas"
+    monkeypatch.setenv("OPENCODE_ASK_VAGAS_ARQ", str(arq))
+    arq.write_text("5\n", encoding="utf-8")
+    assert av.slots("opencode-ask")["max"] == 5
+    arq.write_text("9\n", encoding="utf-8")
+    assert av.slots("opencode-ask")["max"] == 2
+    arq.write_text("3\n", encoding="utf-8")
+    monkeypatch.setenv("OPENCODE_ASK_SLOTS", "1")
+    assert av.slots("opencode-ask")["max"] == 1
 
 
 def test_slots_zcode(tmp_path, monkeypatch):

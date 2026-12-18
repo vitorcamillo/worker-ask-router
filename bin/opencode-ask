@@ -658,13 +658,23 @@ gira_conta() { # gira_conta <cota|pre> <label_da_tentativa>; rc 0 = pode repetir
 # chamadas simultaneas na maquina toda; as demais esperam OPENCODE_ASK_WAIT s (900) e saem 75.
 # Cada chamada roda num scope systemd com OPENCODE_ASK_MEM (1500M) e 256M de swap: se estourar,
 # morre so ela (exit 137).
-slots="${OPENCODE_ASK_SLOTS:-2}" espera="${OPENCODE_ASK_WAIT:-900}" teto="${OPENCODE_ASK_MEM:-1500M}"
+# Sem OPENCODE_ASK_SLOTS, as vagas vem de OPENCODE_ASK_VAGAS_ARQ (o painel-workers grava),
+# relido a cada volta da espera: subir o numero libera quem ja espera. Fora de 1-8 vale 2.
+vagas_arq="${OPENCODE_ASK_VAGAS_ARQ:-$HOME/.config/opencode-ask/vagas}"
+vagas_atuais() {
+  local v=""
+  if [ -n "${OPENCODE_ASK_SLOTS:-}" ]; then echo "$OPENCODE_ASK_SLOTS"; return; fi
+  [ -r "$vagas_arq" ] && read -r v < "$vagas_arq"
+  if [[ "$v" =~ ^[1-8]$ ]]; then echo "$v"; else echo 2; fi
+}
+slots="$(vagas_atuais)" espera="${OPENCODE_ASK_WAIT:-900}" teto="${OPENCODE_ASK_MEM:-1500M}"
 [[ "$slots" =~ ^[1-8]$ ]] || { echo "opencode-ask: OPENCODE_ASK_SLOTS invalido: $slots (1-8)" >&2; exit 1; }
 [[ "$espera" =~ ^[0-9]+$ ]] || { echo "opencode-ask: OPENCODE_ASK_WAIT invalido: $espera" >&2; exit 1; }
 [[ "$teto" =~ ^[0-9]+[KMG]$ ]] || { echo "opencode-ask: OPENCODE_ASK_MEM invalido: $teto (ex.: 1500M)" >&2; exit 1; }
 pega_vaga() { # segura uma vaga no fd 8 ate o fim do processo; 75 se esgotar a espera
   local fim=$(( $(date +%s) + espera )) i avisou=""
   while :; do
+    slots="$(vagas_atuais)"
     for i in $(seq 1 "$slots"); do
       exec 8>>"/tmp/opencode-ask-$(id -u).vaga$i" || return 1
       # Pid no carimbo da vaga: a sonda do roteador correlaciona a execução com

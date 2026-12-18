@@ -316,7 +316,18 @@ def _slots_opencode():
     try:
         raw = os.environ.get("OPENCODE_ASK_SLOTS")
         max_slots = 2
-        if raw is not None:
+        if raw is None:
+            # Mesmo arquivo que o opencode-ask relê (painel-workers grava); 1-8, senão 2.
+            arq = os.environ.get("OPENCODE_ASK_VAGAS_ARQ") or os.path.expanduser(
+                "~/.config/opencode-ask/vagas")
+            try:
+                with open(arq, encoding="utf-8") as fonte:
+                    lido = fonte.readline().strip()
+            except OSError:
+                lido = ""
+            if lido in {str(n) for n in range(1, 9)}:
+                max_slots = int(lido)
+        else:
             try:
                 value = int(raw)
             except ValueError:
