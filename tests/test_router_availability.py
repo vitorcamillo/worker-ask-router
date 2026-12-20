@@ -7,9 +7,17 @@ sem workers reais; a sonda de slots vem de monkeypatch (conftest desliga a real)
 """
 
 import json
+import os
+import shutil
+import socket
+import sqlite3
+import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -208,6 +216,51 @@ def test_run_wrapper_marca_sessao_como_automacao(tmp_path, monkeypatch):
                                                str(tmp_path), b"x", 30)
     assert rc == 0
     assert out == b"automation"
+
+
+@pytest.mark.e2e
+def test_run_wrapper_persiste_origem_no_ai_memory(tmp_path, monkeypatch):
+    cli = shutil.which("ai-memory")
+    if not cli:
+        pytest.skip("Integração requer ai-memory instalado")
+    data = tmp_path / "data"
+    for key in list(os.environ):
+        if key.startswith(("AI_MEMORY_", "XDG_")):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AI_MEMORY_DATA_DIR", str(data))
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    try:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            address = sock.getsockname()
+    except PermissionError:
+        pytest.skip("Ambiente bloqueia sockets locais do ai-memory")
+    bind = f"127.0.0.1:{address[1]}"
+    argv_server = [cli, "serve", "--transport", "http", "--bind", bind]
+    with subprocess.Popen(argv_server, cwd=tmp_path) as server:
+        try:
+            deadline = time.monotonic() + 10
+            while server.poll() is None and time.monotonic() < deadline:
+                try:
+                    with socket.create_connection(address, timeout=0.2):
+                        break
+                except ConnectionRefusedError:
+                    time.sleep(0.05)
+            else:
+                pytest.fail("Servidor temporário do ai-memory não iniciou")
+
+            monkeypatch.setenv("AI_MEMORY_SESSION_ORIGIN", "interactive")
+            event = json.dumps({"session_id": "worker-test", "cwd": str(tmp_path)})
+            argv = [cli, "hook", "--agent", "claude-code", "--event", "session-start",
+                    "--server-url", f"http://{bind}"]
+            rc, _, _, timed_out = wr.run_wrapper(argv, str(tmp_path), event.encode(), 30)
+            assert rc == 0 and not timed_out
+            db = data / "db" / "memory.sqlite"
+            with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
+                assert conn.execute("SELECT origin FROM sessions").fetchall() == [("automation",)]
+        finally:
+            server.kill()
 
 
 def test_run_wrapper_preserva_opencode_ask_wait(tmp_path, monkeypatch):
