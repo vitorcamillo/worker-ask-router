@@ -1415,6 +1415,9 @@ def run_wrapper(argv, cwd, prompt_bytes, timeout, isolated=False, paid=False):
     if paid:
         env["ZCODE_WORKER_ALLOW_PAID"] = "1"
     env["WORKER_ASK_ACTIVE"] = "1"
+    # ai-memory: sessão de worker é automação; continua capturada, mas a spec que o roteador
+    # gera não vira "preferência do usuário" no perfil (harvest_prompts = "interactive").
+    env["AI_MEMORY_SESSION_ORIGIN"] = "automation"
     env["WORKER_ASK_QUOTA_HELPER"] = str(Path(__file__).resolve().with_name("quota_reset.py"))
     # O opencode-ask espera vaga ate 900 s por padrao; quem definiu a variavel mantem o valor.
     env.setdefault("OPENCODE_ASK_WAIT", "6")

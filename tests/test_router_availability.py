@@ -199,6 +199,17 @@ def test_run_wrapper_define_opencode_ask_wait_20(tmp_path, monkeypatch):
     assert out == b"6"
 
 
+def test_run_wrapper_marca_sessao_como_automacao(tmp_path, monkeypatch):
+    """Worker é automação para o ai-memory: a spec não entra no perfil do usuário."""
+    monkeypatch.setenv("AI_MEMORY_SESSION_ORIGIN", "interactive")
+    recorder = tmp_path / "rec.py"
+    recorder.write_text("import os, sys\nsys.stdout.write(os.environ.get('AI_MEMORY_SESSION_ORIGIN', ''))\n")
+    rc, out, _err, _timed_out = wr.run_wrapper([sys.executable, str(recorder)],
+                                               str(tmp_path), b"x", 30)
+    assert rc == 0
+    assert out == b"automation"
+
+
 def test_run_wrapper_preserva_opencode_ask_wait(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENCODE_ASK_WAIT", "900")
     recorder = tmp_path / "rec.py"
