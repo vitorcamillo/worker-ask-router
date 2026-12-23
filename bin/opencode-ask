@@ -742,7 +742,7 @@ tenta_contas() { # tenta <modelo>, girando de conta Go antes de desistir do mode
   tenta "$1"
   while [ "$xrc" -ne 0 ] && [[ "$1" == opencode-go/* ]] && [[ "$1" != *-free ]] \
       && [ "$trocas_contas" -lt 3 ] \
-      && grep -qiE "free-limit|status:429|quota|rate.?limit|usage limit|limit reached|too many requests|insufficient.?(credits|balance)" \
+      && grep -qiE "free-limit|status:429|quota|rate.?limit|usage limit|limit reached|too many requests|insufficient.?(credits|balance)|subscription[^.]{0,120}has ended" \
            "$tmpd/erros.txt" "$tmpd/stderr.txt" 2>/dev/null \
       && ! grep -qiE "no-route|model unavailable" "$tmpd/erros.txt" "$tmpd/stderr.txt" 2>/dev/null; do
     if gira_conta cota "$lbl"; then
@@ -766,7 +766,7 @@ if [ "${OPENCODE_ASK_ACCOUNT_ROTATE:-1}" != 0 ] \
 fi
 tenta_contas "$model"
 for prox in "${fallbacks[@]}"; do
-  if [ "$xrc" -ne 0 ] && grep -qiE "free-limit|status:429|quota|rate.?limit|usage limit|limit reached|too many requests|insufficient.?(credits|balance)|no-route|model unavailable" "$tmpd/erros.txt" "$tmpd/stderr.txt"; then
+  if [ "$xrc" -ne 0 ] && grep -qiE "free-limit|status:429|quota|rate.?limit|usage limit|limit reached|too many requests|insufficient.?(credits|balance)|subscription[^.]{0,120}has ended|no-route|model unavailable" "$tmpd/erros.txt" "$tmpd/stderr.txt"; then
     [ -n "$(classe "$prox")" ] || {
       echo "opencode-ask: $prox bloqueado pela politica (sem preco no catalogo ou caro); pulando" >&2
       continue
@@ -809,7 +809,7 @@ fi
 [ "$xrc" -ne 0 ] && [ "$(grep -vc '^TIPOS=' "$tmpd/erros.txt")" = 0 ] && \
   echo "opencode-ask: sem resposta final no stream (rc=$rc)" >&2
 echo "opencode-ask: erro (rc=$rc${_diag:+; diagnostico privado em $_diag})" >&2
-grep -qiE "free-limit|status:429|quota|rate.?limit|usage limit|limit reached|too many requests|insufficient.?(credits|balance)|no-route|model unavailable" \
+grep -qiE "free-limit|status:429|quota|rate.?limit|usage limit|limit reached|too many requests|insufficient.?(credits|balance)|subscription[^.]{0,120}has ended|no-route|model unavailable" \
   "$tmpd/erros.txt" && {
     r="$([ -n "${WORKER_ASK_QUOTA_HELPER:-}" ] && python3 "$WORKER_ASK_QUOTA_HELPER" "$tmpd/erros.txt" 2>/dev/null)"
     # Sem data no erro do provedor, estima a volta (1h) para o roteador nao bloquear sem prazo.

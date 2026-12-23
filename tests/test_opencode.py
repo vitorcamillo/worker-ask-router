@@ -120,7 +120,7 @@ conta_esgotada = (model.startswith("opencode-go/") and not model.endswith("-free
 
 if model in quota_models or conta_esgotada:
     size = int(os.environ.get("FAKE_OC_STDERR_SIZE", "0") or 0)
-    msg = "quota exceeded: rate limit reached\n"
+    msg = (os.environ.get("FAKE_OC_QUOTA_MSG") or "quota exceeded: rate limit reached") + "\n"
     sys.stderr.write(msg * max(1, size // len(msg) + 1) if size else msg)
     if size:
         sys.stderr.write("x" * max(0, size - (len(msg) * (size // len(msg) + 1))) )
@@ -397,6 +397,26 @@ class OpencodeAskTests(unittest.TestCase):
         env_extra = {"FAKE_OC_TEXT": "rate limit reached"}
         r = self._run(["--cwd", str(self.home), "--mode", "plan", "task"], env_extra=env_extra)
         self.assertEqual(r.returncode, 0, (r.returncode, r.stderr))
+
+    # Regressão 23/12: assinatura Go encerrada (403) saía 1 e o roteador insistia no OpenCode.
+    ENCERRADA = ("The OpenCode Go subscription for this API key's workspace has ended. "
+                 "An owner or admin can get it back at https://opencode.ai/console/wrk_X/go.")
+
+    def test_assinatura_encerrada_gira_conta_e_desce_para_free(self):
+        self._accounts_db()
+        r = self._run(["--cwd", str(self.home), "--mode", "plan", "task"],
+                      env_extra={"FAKE_OC_QUOTA_ACCOUNTS": "Conta A|Conta B",
+                                 "FAKE_OC_QUOTA_MSG": self.ENCERRADA})
+        self.assertEqual(r.returncode, 0, (r.returncode, r.stderr))
+        self.assertEqual(self._auth_log(), ["switch Conta B"])
+        self.assertIn("opencode/deepseek-v4.1-flash-free", self._logged())
+
+    def test_assinatura_encerrada_sem_alternativa_sai_75(self):
+        modelo = "opencode-go/deepseek-v4.1-flash"
+        r = self._run(["--cwd", str(self.home), "--mode", "plan", "--model", modelo, "task"],
+                      env_extra={"FAKE_OC_QUOTA_MODELS": modelo, "FAKE_OC_QUOTA_MSG": self.ENCERRADA})
+        self.assertEqual(r.returncode, 75, (r.returncode, r.stderr))
+        self.assertIn("worker-ask-quota-reset:", r.stderr)
 
     def test_common_failure_not_fallback(self):
         env_extra = {"FAKE_OC_GENERIC_FAIL": "1"}
