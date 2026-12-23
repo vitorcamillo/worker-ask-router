@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -416,7 +417,9 @@ class OpencodeAskTests(unittest.TestCase):
         r = self._run(["--cwd", str(self.home), "--mode", "plan", "--model", modelo, "task"],
                       env_extra={"FAKE_OC_QUOTA_MODELS": modelo, "FAKE_OC_QUOTA_MSG": self.ENCERRADA})
         self.assertEqual(r.returncode, 75, (r.returncode, r.stderr))
-        self.assertIn("worker-ask-quota-reset:", r.stderr)
+        reset = re.search(r"^worker-ask-quota-reset: *([0-9]+)$", r.stderr, re.MULTILINE)
+        self.assertIsNotNone(reset, r.stderr)
+        self.assertGreater(int(reset.group(1)), time.time())
 
     def test_common_failure_not_fallback(self):
         env_extra = {"FAKE_OC_GENERIC_FAIL": "1"}
