@@ -27,6 +27,7 @@ Path(os.environ['FAKE_LOG']).write_text(json.dumps({'argv':args,'prompt':prompt}
 mode=os.environ.get('FAKE_MODE','ok')
 if mode=='quota': print('weekly usage limit reached',file=sys.stderr);raise SystemExit(1)
 if mode=='billing': print('run ended with Failed: API error 402: Billing verification failed. (billing_error)',file=sys.stderr);raise SystemExit(1)
+if mode=='sem_acesso': print('run ended with Failed: model `'+args[args.index('--model')+1]+'` does not exist or you lack access [request_id=x]. Run `/model` to pick an available model.',file=sys.stderr);raise SystemExit(1)
 if mode=='error': print('synthetic failure',file=sys.stderr);raise SystemExit(1)
 if mode!='empty': print(json.dumps({'payload_type':'run.terminal.completed','payload':{'text':prompt}}))
 ''')
@@ -94,3 +95,19 @@ def test_muse_catalog_refuses_unknown_model(muse):
     catalog.write_text(json.dumps({"rows": [{"model_id": "muse-spark-1.3-contributor", "reasoning_effort_variants": [{"tier": "high"}]}]}))
     assert run("--model", "missing-model", "task").returncode == 1
     assert not log.exists()
+
+
+def test_muse_conta_sem_a_variante_contributor_chama_e_sai_plano(muse):
+    """Regressão 24/12: sem pagamento o catálogo perde as contributor e a trava local saía 1."""
+    run, log, home = muse
+    catalog = home / ".local/share/muse/model-catalog/fixture.json"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_text(json.dumps({"rows": [{"model_id": "muse-spark-1.3", "reasoning_effort_variants": [{"tier": "high"}]}]}))
+    r = run("task", mode="sem_acesso")
+    assert r.returncode == 75
+    assert "worker-ask-blocked-reason: plano" in r.stderr.splitlines()
+    assert run("task").returncode == 0  # pago de novo: o catálogo velho não segura a chamada
+    log.unlink()
+    assert run("--model", "missing-contributor", "task").returncode == 1
+    assert not log.exists()
+    assert run("--model", "muse-spark-1.3", "task", mode="sem_acesso").returncode == 1

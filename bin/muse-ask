@@ -101,6 +101,11 @@ if not rows:
     sys.exit(0)
 row = next((r for r in rows if r.get("model_id") == model), None)
 if row is None:
+    base = model[:-len("-contributor")] if model.endswith("-contributor") else None
+    if base and any(r.get("model_id") == base for r in rows):
+        # Conta sem pagamento perde so a variante contributor. Chama mesmo assim: e o proprio muse
+        # que atualiza o catalogo, e a recusa dele sai 75 com motivo plano (veja falha()).
+        sys.exit(0)
     print("muse-ask: modelo fora do catalogo: {} (veja muse-ask --list-models)".format(model), file=sys.stderr)
     sys.exit(1)
 if effort not in tiers(row):
@@ -245,7 +250,8 @@ falha() {
     exit 1
   fi
   # Plano encerrado ou cobranca pendente: so volta depois de pagar; pausa longa e a cadeia segue.
-  if grep -qiE "API error 402|billing_error|billing verification failed" "$tmpd/erros.txt"; then
+  if grep -qiE "API error 402|billing_error|billing verification failed" "$tmpd/erros.txt" \
+    || { [[ "$model" == *-contributor ]] && grep -qF "model \`$model\` does not exist or you lack access" "$tmpd/erros.txt"; }; then
     echo "muse-ask: plano sem pagamento ou encerrado" >&2
     printf 'worker-ask-quota-reset: %s\nworker-ask-blocked-reason: plano\n' "$(( $(date +%s) + ${WORKER_ASK_PLAN_RETRY:-21600} ))" >&2
     exit 75
