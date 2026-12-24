@@ -601,6 +601,32 @@ def test_fallback_mismatch(tmp_path, monkeypatch):
     assert result["startPlanFallback"] == "mismatch" and calls["n"] == 1
     assert result["effective"]["providerId"] == base.PROVIDER_ID
 
+@pytest.mark.parametrize("codigo", ["1309", "1113"])
+def test_codigo_isolado_nao_indica_plano(codigo):
+    for msg in (f"falha [{codigo}]", f"erro [{codigo}][arquivo ausente]"):
+        assert cli._classify_process_failure(1, msg).code == "cli_failed"
+    assert cli._classify_process_failure(1, f"HTTP 429 [{codigo}]").code == "rate_limit"
+
+
+@pytest.mark.parametrize("mode", ["plan", "edit"])
+def test_start_plano_encerrado_sem_pago(tmp_path, monkeypatch, mode):
+    monkeypatch.delenv("ZCODE_WORKER_ALLOW_PAID", raising=False)
+    monkeypatch.delenv("ZCODE_WORKER_START_PLAN", raising=False)
+    monkeypatch.setattr(cli.base, "STATE", str(tmp_path / "state"))
+    monkeypatch.setattr(features, "start_plan_confirmed", lambda: False)
+    calls = []
+    def execute(args, task, **kwargs):
+        calls.append((args._provider, task))
+        return 1, "", "429 [1309][Your GLM Coding Plan package has expired]"
+    monkeypatch.setattr(cli, "_execute", execute)
+    before = time.time()
+    result, code = cli.run_task(cli_args(tmp_path, mode=mode), "fatia", db_path=tmp_path / "db.sqlite")
+    assert calls == [(features.START_PLAN_PROVIDER_ID, "fatia" if mode == "plan" else "Responda apenas: OK")]
+    assert code == 75 and result["error"]["code"] == "quota"
+    assert result["blockedReason"] == "plano"
+    assert before - 1 <= result["retryAfter"] - cli.PLAN_RETRY_SECONDS <= time.time() + 1
+
+
 def test_fallback_mismatch_without_paid_returns_75(tmp_path, monkeypatch):
     # O mesmo rebaixamento Start->pago, sem ZCODE_WORKER_ALLOW_PAID: nada de
     # conclusão paga; exit 75 para o roteador seguir para os outros workers.

@@ -566,6 +566,7 @@ def test_plano_encerrado_e_pulado_na_chamada_seguinte(fake_env):
     entrada = wr.load_cache()["zcode-worker"]
     assert entrada["blocked_reason"] == "plano" and entrada["until"] == ate
     log.unlink()
+    env.update(ZCODE_WORKER_START_PLAN="1", ZCODE_WORKER_CONTEXT_STATE=str(fake_env["tmp"]))
     r = run_cli(fake_env, args, env)
     assert r.returncode == 0 and b"zcode-worker: skip (sem plano)" in r.stderr
     assert "zcode-worker" not in [json.loads(x)["name"] for x in log.read_text().splitlines()]

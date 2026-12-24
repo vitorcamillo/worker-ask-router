@@ -2350,7 +2350,7 @@ def _main_impl(argv=None):
             _exit_timeout("erro: timeout total esgotado", detail="prazo total esgotado")
         if not args.retry_exhausted:
             entry = cache.get(name)
-            if entry and name == "zcode-worker" and entry.get("blocked_reason") != "timeout":
+            if entry and name == "zcode-worker" and entry.get("blocked_reason", "quota") == "quota":
                 # Cooldown de cota do zcode não vale com o Start Plan livre: o
                 # worker usa o Start primeiro (o sucesso limpa a entrada).
                 from quota_provider import start_plan_free

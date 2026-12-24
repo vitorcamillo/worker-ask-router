@@ -412,6 +412,22 @@ class OpencodeAskTests(unittest.TestCase):
         self.assertEqual(self._auth_log(), ["switch Conta B"])
         self.assertIn("opencode/deepseek-v4.1-flash-free", self._logged())
 
+        self.assertTrue(self._go_plano().exists())
+        self.log.unlink()
+        r = self._run(["--cwd", str(self.home), "--mode", "plan", "task"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self._logged(), ["opencode/deepseek-v4.1-flash-free"])
+
+    def test_assinatura_encerrada_sem_confirmar_segunda_conta_nao_pausa(self):
+        self._accounts_db()
+        modelo = "opencode-go/deepseek-v4.1-flash"
+        r = self._run(["--cwd", str(self.home), "--mode", "plan", "--model", modelo, "task"],
+                      env_extra={"FAKE_OC_QUOTA_ACCOUNTS": "Conta A", "FAKE_OC_QUOTA_MSG": self.ENCERRADA,
+                                 "OPENCODE_ASK_ACCOUNT_ROTATE": "0"})
+        self.assertEqual(r.returncode, 75, r.stderr)
+        self.assertFalse(self._go_plano().exists())
+        self.assertNotIn("worker-ask-blocked-reason: plano", r.stderr)
+
     def test_assinatura_encerrada_sem_alternativa_sai_75(self):
         modelo = "opencode-go/deepseek-v4.1-flash"
         r = self._run(["--cwd", str(self.home), "--mode", "plan", "--model", modelo, "task"],

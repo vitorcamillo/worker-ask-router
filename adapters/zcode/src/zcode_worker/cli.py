@@ -43,7 +43,7 @@ _START_BUSY_RE = re.compile(r"concurrency\s+limit|Start Plan is busy|model_rate_
 QUOTA_RETRY_DEFAULT_SECONDS = 3600
 # Z.ai: 1309 = GLM Coding Plan vencido; 1113 = sem saldo nem pacote. Vêm com HTTP 429, mas só
 # voltam depois de pagar (docs.z.ai/api-reference/api-code).
-_PLAN_ENDED_RE = re.compile(r"\[(?:1309|1113)\]")
+_PLAN_ENDED_RE = re.compile(r"\b429[ \t]+\[(?:1309|1113)\]\[[^\]\r\n]+\]")
 PLAN_RETRY_SECONDS = 6 * 3600
 # Limite de concorrência do Start é transitório: insiste no Start. Esgotado,
 # sai com exit 75 (o roteador segue a cadeia); o plano pago só entra na mesma
@@ -1069,6 +1069,8 @@ def run_task(args: SimpleNamespace, task: str, *, db_path=None, runner=None, eve
                     else:
                         raise
                     if not features.paid_allowed():
+                        if getattr(_probe_error, "plan_ended", False):
+                            raise
                         raise features.paid_blocked_error(_probe_code) from _probe_error
                     args._provider = features.PROVIDER_ID
                     requested = features.requested_selection(args.model, args.effort, args._provider)
@@ -1167,6 +1169,8 @@ def run_task(args: SimpleNamespace, task: str, *, db_path=None, runner=None, eve
                 # Sem liberação explícita o plano pago não entra: exit 75 e o
                 # roteador segue para os outros workers.
                 if not features.paid_allowed():
+                    if getattr(_error, "plan_ended", False):
+                        raise
                     raise features.paid_blocked_error(_fallback) from _error
                 args._provider = features.PROVIDER_ID
                 requested = features.requested_selection(args.model, args.effort, args._provider)

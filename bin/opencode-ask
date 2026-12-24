@@ -572,6 +572,10 @@ def main(argv):
     if cmd == "total":
         print(len(credenciais(argv[1])))
         return 0
+    if cmd == "todas_encerradas":
+        contas = credenciais(argv[1])
+        encerradas = set(argv[2:])
+        return 0 if all(label and label in encerradas for label, _, _ in contas) else 1
     if cmd == "esgotada" and len(argv) == 4:
         return 0 if esgotado(carrega_estado(argv[1]), argv[2], argv[3]) else 1
     if cmd == "proxima" and len(argv) == 5:
@@ -737,7 +741,6 @@ tenta() { # roda + extrai; se o modelo nao tem a variante de esforco, repete sem
 effort0="$effort"
 trocas_contas=0
 tenta_contas() { # tenta <modelo>, girando de conta Go antes de desistir do modelo
-  local lbl=""
   lbl="$(python3 -I "$tmpd/contas.py" ativa "$OC_DB" 2>/dev/null || true)"
   tenta "$1"
   while [ "$xrc" -ne 0 ] && [[ "$1" == opencode-go/* ]] && [[ "$1" != *-free ]] \
@@ -746,6 +749,7 @@ tenta_contas() { # tenta <modelo>, girando de conta Go antes de desistir do mode
            "$tmpd/erros.txt" "$tmpd/stderr.txt" 2>/dev/null \
       && ! grep -qiE "no-route|model unavailable" "$tmpd/erros.txt" "$tmpd/stderr.txt" 2>/dev/null; do
     if gira_conta cota "$lbl"; then
+      assinatura_encerrada && encerradas+=("$lbl")
       trocas_contas=$((trocas_contas + 1))
       effort="$effort0"
       lbl="$(python3 -I "$tmpd/contas.py" ativa "$OC_DB" 2>/dev/null || true)"
@@ -757,18 +761,22 @@ tenta_contas() { # tenta <modelo>, girando de conta Go antes de desistir do mode
 }
 # Assinatura Go encerrada: nenhum modelo Go responde ate pagar. O prazo gravado faz a proxima
 # chamada ir direto aos gratis; vencido, testa de novo (--retry-exhausted do roteador testa ja).
-# Com mais de uma conta Go vale so o rodizio por conta, acima.
+# O rodizio tambem ocorre por cota: so contam as assinaturas confirmadas como encerradas.
 go_plano="$HOME/.local/state/opencode-ask/go-plano.json" go_plano_ate=""
 [ "${OPENCODE_ASK_RETRY_PLANO:-0}" = 1 ] \
   || go_plano_ate="$(sed -nE 's/^\{"ate": ([0-9]{1,11})\}$/\1/p' "$go_plano" 2>/dev/null)"
 sem_go() { [[ "$1" == opencode-go/* ]] && [ "${go_plano_ate:-0}" -gt "$(date +%s)" ]; }
 assinatura_encerrada() { grep -qiE "subscription[^.]{0,120}has ended" "$tmpd/erros.txt" "$tmpd/stderr.txt" 2>/dev/null; }
 tenta_modelo() { # tenta_contas + registro da assinatura Go encerrada ou reativada
+  local lbl=""
+  local -a encerradas=()
   tenta_contas "$1"
   [[ "$1" == opencode-go/* ]] || return 0
   if [ "$xrc" -eq 0 ]; then rm -f "$go_plano"; return 0; fi
   assinatura_encerrada || return 0
-  [ "$(python3 -I "$tmpd/contas.py" total "$OC_DB" 2>/dev/null || echo 0)" -lt 2 ] 2>/dev/null || return 0
+  if [ -e "$OC_DB" ]; then
+    python3 -I "$tmpd/contas.py" todas_encerradas "$OC_DB" "${encerradas[@]}" "$lbl" 2>/dev/null || return 0
+  fi
   go_plano_ate=$(( $(date +%s) + ${WORKER_ASK_PLAN_RETRY:-21600} ))
   mkdir -p "${go_plano%/*}" && printf '{"ate": %s}\n' "$go_plano_ate" >"$go_plano.$$" \
     && mv -f "$go_plano.$$" "$go_plano"
