@@ -7,6 +7,8 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "check_delta.py"
 
@@ -124,6 +126,91 @@ def _quality_gate():
     modulo = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(modulo)
     return modulo
+
+
+@pytest.mark.parametrize("opcao", ["-fsSu", "-fsSU"])
+def test_gate_oculta_senha_curl_agrupada(opcao):
+    gate = _quality_gate()
+    publico = gate._argv_publico(["curl", opcao + "usuario:FICTICIO"], {})
+    assert publico == ["curl", opcao + "usuario:" + gate._MASCARA]
+
+
+@pytest.mark.parametrize("arg", [
+    "-dusername=joao&password=FICTICIO&next=http://x",
+    "-buid=FICTICIO; exp=12:30",
+    "-dgrupo=1&token=FICTICIO&hora=12:30",
+    "-Fuser=a;token=FICTICIO;u=http://x",
+    "-fsSujoao&password=FICTICIO:senha",
+])
+def test_gate_mascara_dados_curl(arg):
+    assert "FICTICIO" not in _quality_gate()._argv_publico(["curl", arg], {})[1]
+
+
+def test_gate_bloqueia_link_antes_de_executar(tmp_path):
+    gate = _quality_gate()
+    destino = tmp_path / "original.txt"
+    destino.write_text("original")
+    link = tmp_path / "lcov.info"
+    link.symlink_to(destino)
+    plano = gate.novo_plano(tmp_path)
+    plano["checks"]["coverage"]["commands"] = [
+        [sys.executable, "-c", "from pathlib import Path; Path('lcov.info').write_text('novo')"]
+    ]
+    check = gate.executar_plano(plano)["checks"]["coverage"]
+    assert destino.read_text() == "original"
+    assert link.is_symlink()
+    assert check["status"] == "BLOCKED"
+    assert check["command_results"] == []
+
+
+@pytest.mark.parametrize("interno, regravar", [(False, True), (False, False), (True, True)])
+def test_jacoco_por_link(tmp_path, interno, regravar):
+    gate = _quality_gate()
+    raiz = tmp_path / "projeto"
+    raiz.mkdir()
+    destino = (raiz if interno else tmp_path) / "saida"
+    arquivo = destino / "site/jacoco/jacoco.xml"
+    arquivo.parent.mkdir(parents=True)
+    xml = ('<report><counter type="LINE" missed="1" covered="9"/>'
+           '<counter type="BRANCH" missed="0" covered="1"/></report>')
+    antigo = xml.replace('covered="9"', 'covered="8"')
+    arquivo.write_text(antigo)
+    (raiz / "target").symlink_to(destino, target_is_directory=True)
+    plano = gate.novo_plano(raiz)
+    gravar = f"from pathlib import Path; Path('target/site/jacoco/jacoco.xml').write_text({xml!r})"
+    plano["checks"]["coverage"].update(
+        commands=[[sys.executable, "-c", gravar if regravar else "pass"]],
+        thresholds={"coverage_line_pct": 90},
+    )
+    rel = gate.executar_plano(plano)
+    assert arquivo.read_text() == (xml if regravar else antigo)
+    assert rel["checks"]["coverage"]["status"] == ("PASS" if interno else "BLOCKED")
+    assert rel["metrics"]["coverage_line_pct"] == (90.0 if interno else None)
+
+
+@pytest.mark.parametrize("origem", ["antiga", "manual"])
+def test_gate_exige_metricas_da_execucao_atual(tmp_path, origem):
+    gate = _quality_gate()
+    plano = gate.novo_plano(tmp_path)
+    if origem == "antiga":
+        (tmp_path / "lcov.info").write_text("SF:mod.py\nDA:1,1\nBRDA:1,0,0,1\nend_of_record\n")
+        xml = tmp_path / "target/pit-reports/mutations.xml"
+        xml.parent.mkdir(parents=True)
+        xml.write_text('<mutations><mutation detected="true"/></mutations>')
+    else:
+        plano["metrics"].update(dict.fromkeys(gate.METRICAS_CRITICAS, 100))
+    for categoria, nomes in gate._METRICAS_BLOCO.items():
+        plano["checks"][categoria].update(
+            commands=[[sys.executable, "-c", "pass"]], thresholds=dict.fromkeys(nomes, 100)
+        )
+        if origem == "antiga":
+            assert gate._medir(tmp_path, categoria, {}) == dict.fromkeys(nomes, 100)
+    relatorio = gate.executar_plano(plano)
+    for categoria in ("coverage", "mutation"):
+        check = relatorio["checks"][categoria]
+        assert check["command_results"][0]["returncode"] == 0
+        assert check["status"] == "BLOCKED"
+    assert all(relatorio["metrics"][nome] is None for nome in gate.METRICAS_CRITICAS)
 
 
 def test_coverage_completo_grava_jacoco_e_zera_perdas(tmp_path):

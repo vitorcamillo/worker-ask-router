@@ -120,6 +120,10 @@ _METRICAS_BLOCO = {
 }
 
 
+class _LinkRelatorio(ValueError):
+    pass
+
+
 def _fotografar_relatorios(
     raiz: Path, categoria: str, formatos: dict[Path, str] | None = None
 ) -> dict[Path, bytes]:
@@ -130,6 +134,9 @@ def _fotografar_relatorios(
         for pasta in diretorios:
             for relativo in _RELATORIOS.get(categoria, ()):
                 try:
+                    # Mover o destino de um link descartaria outro arquivo do projeto.
+                    if (pasta / relativo).is_symlink():
+                        raise _LinkRelatorio(f"relatório é um link simbólico: {relativo}")
                     real = (pasta / relativo).resolve(strict=True)
                     if real.is_relative_to(raiz) and real.is_file():
                         # O destino de um link interno pode ter outra extensão.
@@ -171,23 +178,46 @@ def _fonte(raiz, relatorio, valor):
 
 def _ler_lcov(raiz, caminho, linhas, ramos):
     fonte = None
+    linhas_locais, ramos_locais, declarados = {}, {}, {}
+
+    def finalizar():
+        for tabela, destino, total, cobertos in (
+            (linhas_locais, linhas, "LF", "LH"), (ramos_locais, ramos, "BRF", "BRH")
+        ):
+            if ((total in declarados and declarados[total] != len(tabela))
+                    or (cobertos in declarados and declarados[cobertos] != sum(tabela.values()))):
+                raise ValueError("Totais LCOV inconsistentes")
+            for chave, hit in tabela.items():
+                destino[chave] = hit or destino.get(chave, False)
+            tabela.clear()
+        declarados.clear()
+
     for registro in caminho.read_text(encoding="utf-8-sig").splitlines():
         tipo, _, valor = registro.partition(":")
         if tipo == "SF" and valor:
+            if fonte:
+                finalizar()
             fonte = _fonte(raiz, caminho, valor)
+        elif tipo in ("LF", "LH", "BRF", "BRH"):
+            if not fonte or tipo in declarados:
+                raise ValueError("Total LCOV fora de registro ou duplicado")
+            declarados[tipo] = int(valor)
         elif tipo in ("DA", "BRDA") and fonte:
             if tipo == "DA":
                 numero, hits, *_ = valor.split(",")
-                tabela, chave = linhas, (fonte, int(numero))
+                tabela, chave = linhas_locais, (fonte, int(numero))
             else:
                 numero, bloco, resto = valor.split(",", 2)
                 ramo, hits = resto.rsplit(",", 1)
-                tabela, chave = ramos, (fonte, int(numero), bloco, ramo)
+                tabela, chave = ramos_locais, (fonte, int(numero), bloco, ramo)
                 if hits == "-":
                     hits = "0"
             tabela[chave] = (int(hits) > 0) or tabela.get(chave, False)
         elif tipo == "end_of_record":
+            finalizar()
             fonte = None
+    if fonte:
+        finalizar()
 
 
 def _finalizar_relatorio(raiz, caminho, reserva, antes):
@@ -463,6 +493,13 @@ _CREDENCIAL_CURTA = {
     "curl": "b",
     **dict.fromkeys("ldapsearch ldapadd ldapmodify ldapdelete ldapwhoami".split(), "w"),
 }
+# Clientes Oracle recebem o login como `usuario/senha@servico`.
+_SQL_ORACLE = {"sqlplus", "sqlcl", "sql"}
+_ORACLE = _SQL_ORACLE | {"sqlldr", "expdp", "impdp", "exp", "imp", "rman"}
+_LOGIN_ORACLE = re.compile(
+    r"""((?:userid=|target=|catalog=|auxiliary=)?(?:"(?:[^"]|"")*"|["']?[\w$#.\[\]-]+)/)"""
+    r"""("(?:[^"]|"")*"|.+?)(@[^@]*)?""", re.I | re.S,
+)
 _SEM_CREDENCIAL_CURTA = set((
     "mvn mvnw gradle gradlew pytest npm pnpm yarn bun tsc cargo go git patch find grep egrep rg xargs "
     "cp mkdir tar rsync ssh scp sftp ps ss lsof psql pg_dump pg_restore pg_isready createdb nc nmap "
@@ -616,6 +653,7 @@ def _usuario(valor, trocas, programa):
 def _mascarar_argv(argv, trocas):
     programa = espera = ""
     posicao, login = True, False
+    espera_login_oracle = False
     saida = []
     for arg in argv:
         modo, espera = espera, ""
@@ -623,7 +661,10 @@ def _mascarar_argv(argv, trocas):
         nome, igual, valor = arg.partition("=")
         letra = arg[1:2]
         aceita_usuario = programa not in {"docker", "podman", "nerdctl", "docker-compose", "kubectl", "git"}
-        if arg.startswith("-") and modo == "usuario" and (
+        if modo in ("curl_usuario", "curl_cookie"):
+            # O argumento obrigatório do curl pode parecer outra opção.
+            modo = "usuario" if modo == "curl_usuario" else "segredo"
+        elif arg.startswith("-") and modo == "usuario" and (
             ":" not in arg or (igual and re.fullmatch(r"--[\w.-]+", nome))
             or letra == _CREDENCIAL_CURTA.get(programa)
         ):
@@ -651,7 +692,22 @@ def _mascarar_argv(argv, trocas):
                 novo = _MASCARA
         elif arg == "--":
             posicao = True
+        elif (espera_login_oracle and programa in _SQL_ORACLE
+              and arg.upper() in {"-C", "-M", "-R", "-CLOUDCONFIG", "-NAME"}):
+            espera = "proprio"
+        elif (not posicao and programa in _ORACLE
+              and (espera_login_oracle or (programa not in _SQL_ORACLE
+                                           and igual and nome.lower() in {"userid", "target", "catalog", "auxiliary"}))
+              and (login_oracle := _LOGIN_ORACLE.fullmatch(arg))):
+            espera_login_oracle = False
+            inicio, senha, servico = login_oracle.groups()
+            if senha.startswith('"') and senha.endswith('"'):
+                _registrar(senha[1:-1], trocas)
+            _registrar(senha, trocas)
+            novo = inicio + _MASCARA + (servico or "")
         elif not arg.startswith("-") or arg == "-":
+            if not (igual and (arg == "=" or re.fullmatch(r"\w+", nome))):
+                espera_login_oracle = programa == "rman" and arg.lower() in {"target", "catalog", "auxiliary"}
             novo = _mascarar_livre(arg, trocas)
             base = re.split(r"[/\\]", arg)[-1].lower()
             base = re.sub(r"\d+(?:\.\d+)*$", "", re.sub(r"\.(exe|cmd|bat)$", "", base))
@@ -664,6 +720,7 @@ def _mascarar_argv(argv, trocas):
             )):
                 programa, login = base, False
                 posicao = programa in _ENVOLTORIOS
+                espera_login_oracle = programa in _ORACLE
             elif saida[-1:] == ["set"] and _chave_sensivel(arg):
                 espera = "segredo"
             elif arg == "login":
@@ -677,6 +734,16 @@ def _mascarar_argv(argv, trocas):
                 novo = nome + "=" + _usuario(valor, trocas, programa)
             else:
                 espera = "usuario"
+        # Só opções sem argumento podem preceder a credencial no mesmo grupo.
+        elif programa == "curl" and (grupo := re.match(r"-[#0-46BGIJLMNORSVZafgijklnpqsv:]*([uUEb])", arg)):
+            valor = arg[grupo.end():]
+            if not valor:
+                espera = "curl_cookie" if grupo[1] == "b" else "curl_usuario"
+            elif grupo[1] == "b":
+                _registrar(valor, trocas)
+                novo = grupo[0] + _MASCARA
+            else:
+                novo = grupo[0] + _usuario(_mascarar_texto(valor, trocas), trocas, programa)
         elif arg.startswith("--") or (_chave_sensivel(nome, valor) and letra != _CREDENCIAL_CURTA.get(programa)):
             if not igual and _chave_sensivel(nome):
                 espera = "segredo"
@@ -687,7 +754,7 @@ def _mascarar_argv(argv, trocas):
                 espera = "proprio"
         elif letra == _CREDENCIAL_CURTA.get(programa) or (login and letra == "p"):
             if len(arg) == 2:
-                espera = "porta" if letra == "p" else "segredo"
+                espera = "porta" if letra == "p" and not login else "segredo"
             else:
                 _registrar(arg[2:].removeprefix("="), trocas)
                 novo = arg[:2] + _MASCARA
@@ -827,7 +894,12 @@ def executar_plano(
             check["status"] = "BLOCKED"
             check["reason"] = "commands deve ser uma lista de argv[]"
             continue
-        resultados, antes = _executar_bloco(comandos, raiz, categoria, timeout, gerais)
+        try:
+            resultados, antes = _executar_bloco(comandos, raiz, categoria, timeout, gerais)
+        except _LinkRelatorio as erro:
+            check["status"] = "BLOCKED"
+            check["reason"] = str(erro)
+            continue
         check["command_results"] = resultados
         if any(item.get("returncode") != 0 for item in resultados):
             check["status"] = "FAIL"
