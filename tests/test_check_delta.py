@@ -135,6 +135,15 @@ def test_gate_mysqladmin_senha_interativa_numerada(opcao):
     assert gate._argv_publico(argv, {}) == argv[:-1] + [gate._MASCARA]
 
 
+@pytest.mark.parametrize("separador", [",", "&", ";"])
+def test_gate_senha_numerada_com_token_adjacente(separador):
+    gate = _quality_gate()
+    saida = gate._redigir(f'--password1=EXEMPLO{separador}token="MARCADOR"')
+    assert "MARCADOR" not in saida
+    assert saida.startswith(f"--password1={gate._MASCARA}{separador}token=")
+    assert gate._redigir(f"--password1=EXEMPLO{separador}RESTO") == f"--password1={gate._MASCARA}"
+
+
 def test_gate_curl_senha_codificada_na_saida():
     gate = _quality_gate()
     trocas = {}

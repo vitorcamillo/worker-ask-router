@@ -299,9 +299,10 @@ def _agora() -> str:
 
 
 def _redigir(texto: str, limite: int = 2000) -> str:
-    # Em opções numeradas, //, &, ; e vírgula podem fazer parte da senha.
+    # Preserve o campo adjacente com valor entre aspas, sem cortar a senha em pontuação interna.
     texto = re.sub(
-        r"""(?i)(?<![\w.+/-])(--[\w.+/-]*password[123]\s*[:=]\s*)([^\s"']+)""",
+        r"""(?i)(?<![\w.+/-])(--[\w.+/-]*password[123]\s*[:=]\s*)"""
+        r"""[^\s"']+?(?=$|[\s"']|[&,;][\w.+/-]+\s*[:=]\s*["'])""",
         r"\1[REDACTED]", texto,
     )
     texto = re.sub(r"""(://[^:/@\s'"]*:)[^/\s'"]+@""", r"\1[REDACTED]@", texto)
