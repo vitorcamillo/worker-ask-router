@@ -493,6 +493,20 @@ _CREDENCIAL_CURTA = {
     "curl": "b",
     **dict.fromkeys("ldapsearch ldapadd ldapmodify ldapdelete ldapwhoami".split(), "w"),
 }
+# No curl, o valor destas opções é obrigatório, mesmo quando parece outra opção.
+_CURL = {
+    **dict.fromkeys(("u", "U", "E", "user", "proxy-user", "cert", "proxy-cert"), "curl_usuario"),
+    **dict.fromkeys((
+        "b", "cookie", "pass", "proxy-pass", "tlspassword", "proxy-tlspassword", "oauth2-bearer"
+    ), "curl_segredo"),
+    **dict.fromkeys((
+        "x", "proxy", "preproxy", "proxy1.0", "socks4", "socks4a", "socks5", "socks5-hostname"
+    ), "curl_proxy"),
+}
+# Só opções sem valor podem vir antes da credencial no mesmo grupo.
+_OPCAO_CURL = re.compile(
+    r"(--(?P<longa>[\w.-]+)(?:=|$)|-[#0-46BGIJLMNORSVZafgijklnpqsv:]*(?P<curta>[uUEbx]))(?P<valor>.*)", re.S
+)
 # Opções sem valor que podem vir antes da credencial no mesmo grupo, como em `mysql -Npsenha`.
 _ANTES_DA_CREDENCIAL = {
     **dict.fromkeys((
@@ -559,7 +573,7 @@ def _chave_sensivel(nome, valor=""):
     if nome.endswith("pass"):
         return not nome.endswith(("bypass", "compass", "surpass", "trespass"))
     return bool(re.search(
-        r"(?:passwords?|passwd|passphrase|senha|secret|token|cookie|credentials?|authorization|bearer|"
+        r"(?:passwords?[123]?|passwd|passphrase|senha|secret|token|cookie|credentials?|authorization|bearer|"
         r"(?:api|access|private|secret|signing|encryption|auth)[_-]?key|pwd)$", nome
     ))
 
@@ -660,6 +674,20 @@ def _usuario(valor, trocas, programa):
     return usuario + ":" + _MASCARA
 
 
+def _valor_curl(valor, tipo, trocas):
+    if tipo == "curl_segredo":
+        _registrar(valor, trocas)
+        return _MASCARA
+    if tipo == "curl_proxy":
+        # Sem separar o protocolo, `http://ana@host` pareceria `usuario:senha@host`.
+        protocolo = re.match(r"(?:[\w+.-]+://)?", valor)[0]
+        if m := re.fullmatch(r"([^:@/]*:)(.+)(@[^@]*)", valor[len(protocolo):], re.S):
+            _registrar(m[2], trocas)
+            return protocolo + m[1] + _MASCARA + m[3]
+    valor = _mascarar_texto(valor, trocas)
+    return _usuario(valor, trocas, "curl") if tipo == "curl_usuario" else valor
+
+
 def _mascarar_argv(argv, trocas):
     programa = espera = ""
     posicao, login = True, False
@@ -671,12 +699,17 @@ def _mascarar_argv(argv, trocas):
         nome, igual, valor = arg.partition("=")
         letra = arg[1:2]
         aceita_usuario = programa not in {"docker", "podman", "nerdctl", "docker-compose", "kubectl", "git"}
-        if modo == "porta" and programa == "sshpass":
+        admin_mysql = programa in {"mysqladmin", "mariadb-admin"}
+        destino_mysql = admin_mysql and (
+            arg in {"--host", "--socket"} or re.fullmatch(f"-[{_ANTES_DA_CREDENCIAL[programa]}]*[hS]", arg)
+        )
+        # Sem valor colado, -p e --password pedem a senha interativamente.
+        if (admin_mysql and (modo == "porta" or (modo == "segredo" and saida[-1] == "--password"))
+                and (arg == "password" or destino_mysql)):
+            modo = ""
+        if modo == "senha_posicional" or (modo == "porta" and programa == "sshpass"):
             # A senha é obrigatória mesmo quando parece outra opção.
             modo = "segredo"
-        elif modo in ("curl_usuario", "curl_cookie"):
-            # O argumento obrigatório do curl pode parecer outra opção.
-            modo = "usuario" if modo == "curl_usuario" else "segredo"
         elif arg.startswith("-") and modo == "usuario" and (
             ":" not in arg or (igual and re.fullmatch(r"--[\w.-]+", nome))
             or letra == _CREDENCIAL_CURTA.get(programa)
@@ -692,9 +725,11 @@ def _mascarar_argv(argv, trocas):
             elif not igual and _chave_sensivel(nome):
                 # Ambíguo: pode ser tanto uma senha como uma opção de um hífen.
                 espera = "segredo"
-        if modo in ("segredo", "porta", "usuario", "incerto") or (modo and not arg.startswith("-")):
+        if modo in ("segredo", "porta", "usuario", "incerto") or modo.startswith("curl_") or (modo and not arg.startswith("-")):
             if modo == "shell":
                 novo = _mascarar_shell(arg, trocas)
+            elif modo.startswith("curl_"):
+                novo = _valor_curl(arg, modo, trocas)
             elif modo == "usuario":
                 novo = _usuario(arg, trocas, programa)
             elif modo == "proprio" or (modo == "incerto" and re.fullmatch(r"\d{1,5}", arg)):
@@ -723,7 +758,9 @@ def _mascarar_argv(argv, trocas):
             novo = _mascarar_livre(arg, trocas)
             base = re.split(r"[/\\]", arg)[-1].lower()
             base = re.sub(r"\d+(?:\.\d+)*$", "", re.sub(r"\.(exe|cmd|bat)$", "", base))
-            if posicao and (re.match(r"\w+=", arg) or (
+            if admin_mysql and arg == "password":
+                espera = "senha_posicional"
+            elif posicao and (re.match(r"\w+=", arg) or (
                 programa == "timeout" and re.fullmatch(r"\d+(\.\d+)?[smhd]?", arg)
             )):
                 pass
@@ -741,30 +778,18 @@ def _mascarar_argv(argv, trocas):
                 posicao = True
         elif programa in {"bash", "sh", "zsh"} and re.fullmatch(r"-[a-zA-Z]*c", arg):
             espera = "shell"
-        elif programa == "curl" and arg == "--cookie":
-            espera = "curl_cookie"
-        elif programa == "curl" and arg in ("--user", "--proxy-user"):
-            espera = "curl_usuario"
+        elif programa == "curl" and (opcao := _OPCAO_CURL.fullmatch(arg)) and (
+            tipo := _CURL.get(opcao["longa"] or opcao["curta"])
+        ):
+            if opcao["valor"] or arg.endswith("="):
+                novo = opcao[1] + _valor_curl(opcao["valor"], tipo, trocas)
+            else:
+                espera = tipo
         elif aceita_usuario and nome in ("--user", "--proxy-user", "--auth"):
             if igual:
                 novo = nome + "=" + _usuario(valor, trocas, programa)
             else:
                 espera = "usuario"
-        # Só opções sem argumento podem preceder a credencial no mesmo grupo.
-        elif programa == "curl" and (grupo := re.match(r"-[#0-46BGIJLMNORSVZafgijklnpqsv:]*([uUEb])", arg)):
-            valor = arg[grupo.end():]
-            if not valor:
-                espera = "curl_cookie" if grupo[1] == "b" else "curl_usuario"
-            elif grupo[1] == "b":
-                _registrar(valor, trocas)
-                novo = grupo[0] + _MASCARA
-            else:
-                novo = grupo[0] + _usuario(_mascarar_texto(valor, trocas), trocas, programa)
-        elif programa == "curl" and nome in ("--cert", "--proxy-cert"):
-            if igual:
-                novo = nome + "=" + _usuario(valor, trocas, programa)
-            else:
-                espera = "curl_usuario"
         elif programa in _ANTES_DA_CREDENCIAL and (grupo := re.match(
             f"-[{_ANTES_DA_CREDENCIAL[programa]}]+{_CREDENCIAL_CURTA[programa]}", arg
         )):
@@ -773,6 +798,8 @@ def _mascarar_argv(argv, trocas):
             else:
                 _registrar(arg[grupo.end():], trocas)
                 novo = grupo[0] + _MASCARA
+        elif destino_mysql:
+            espera = "proprio"
         elif programa in _CONTEINERES and arg == "--name":
             espera = "proprio"  # Um nome como mysql não inicia o cliente.
         elif arg.startswith("--") or (_chave_sensivel(nome, valor) and letra != _CREDENCIAL_CURTA.get(programa)):
