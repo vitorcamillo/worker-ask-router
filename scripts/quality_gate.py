@@ -493,6 +493,16 @@ _CREDENCIAL_CURTA = {
     "curl": "b",
     **dict.fromkeys("ldapsearch ldapadd ldapmodify ldapdelete ldapwhoami".split(), "w"),
 }
+# Opções sem valor que podem vir antes da credencial no mesmo grupo, como em `mysql -Npsenha`.
+_ANTES_DA_CREDENCIAL = {
+    **dict.fromkeys((
+        "mysql mysqldump mysqladmin mysqlimport mysqlcheck mysqlshow mysqlslap mariadb mariadb-dump mariadb-admin"
+    ).split(), "ABCEGHLNTUXbcfinoqrstvw"),
+    "sshpass": "v",
+    **dict.fromkeys(("redis-cli", "valkey-cli"), "cx"),
+    **dict.fromkeys("ldapsearch ldapadd ldapmodify ldapdelete ldapwhoami".split(), "ALMZcnuvx"),
+}
+_CONTEINERES = {"docker", "podman", "nerdctl", "docker-compose"}
 # Clientes Oracle recebem o login como `usuario/senha@servico`.
 _SQL_ORACLE = {"sqlplus", "sqlcl", "sql"}
 _ORACLE = _SQL_ORACLE | {"sqlldr", "expdp", "impdp", "exp", "imp", "rman"}
@@ -661,7 +671,10 @@ def _mascarar_argv(argv, trocas):
         nome, igual, valor = arg.partition("=")
         letra = arg[1:2]
         aceita_usuario = programa not in {"docker", "podman", "nerdctl", "docker-compose", "kubectl", "git"}
-        if modo in ("curl_usuario", "curl_cookie"):
+        if modo == "porta" and programa == "sshpass":
+            # A senha é obrigatória mesmo quando parece outra opção.
+            modo = "segredo"
+        elif modo in ("curl_usuario", "curl_cookie"):
             # O argumento obrigatório do curl pode parecer outra opção.
             modo = "usuario" if modo == "curl_usuario" else "segredo"
         elif arg.startswith("-") and modo == "usuario" and (
@@ -684,8 +697,7 @@ def _mascarar_argv(argv, trocas):
                 novo = _mascarar_shell(arg, trocas)
             elif modo == "usuario":
                 novo = _usuario(arg, trocas, programa)
-            elif (modo == "proprio" or (modo == "incerto" and re.fullmatch(r"\d{1,5}", arg))
-                  or (modo in ("porta", "incerto") and re.fullmatch(r"\d{1,5}(:\d{1,5})+(/\w+)?", arg))):
+            elif modo == "proprio" or (modo == "incerto" and re.fullmatch(r"\d{1,5}", arg)):
                 novo = _mascarar_livre(arg, trocas)
             else:
                 _registrar(arg, trocas)
@@ -744,6 +756,21 @@ def _mascarar_argv(argv, trocas):
                 novo = grupo[0] + _MASCARA
             else:
                 novo = grupo[0] + _usuario(_mascarar_texto(valor, trocas), trocas, programa)
+        elif programa == "curl" and nome in ("--cert", "--proxy-cert"):
+            if igual:
+                novo = nome + "=" + _usuario(valor, trocas, programa)
+            else:
+                espera = "curl_usuario"
+        elif programa in _ANTES_DA_CREDENCIAL and (grupo := re.match(
+            f"-[{_ANTES_DA_CREDENCIAL[programa]}]+{_CREDENCIAL_CURTA[programa]}", arg
+        )):
+            if grupo.end() == len(arg):
+                espera = "porta" if _CREDENCIAL_CURTA[programa] == "p" else "segredo"
+            else:
+                _registrar(arg[grupo.end():], trocas)
+                novo = grupo[0] + _MASCARA
+        elif programa in _CONTEINERES and arg == "--name":
+            espera = "proprio"  # Um nome como mysql não inicia o cliente.
         elif arg.startswith("--") or (_chave_sensivel(nome, valor) and letra != _CREDENCIAL_CURTA.get(programa)):
             if not igual and _chave_sensivel(nome):
                 espera = "segredo"
@@ -761,7 +788,7 @@ def _mascarar_argv(argv, trocas):
         elif letra in "pP" and programa not in _SEM_CREDENCIAL_CURTA and programa not in _ENVOLTORIOS and programa not in _CREDENCIAL_CURTA:
             if len(arg) == 2:
                 espera = "incerto"
-            elif not re.fullmatch(r"[a-z][a-z-]*|\d+|\d{1,5}(:\d{1,5})+(/\w+)?", arg[2:]):
+            elif not re.fullmatch(r"[a-z][a-z-]*|\d+", arg[2:]):
                 _registrar(arg[2:].removeprefix("="), trocas)
                 novo = arg[:2] + _MASCARA
         elif programa in _ENVOLTORIOS and arg == "-u":
