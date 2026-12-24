@@ -992,7 +992,7 @@ def test_jobs_run_child_terminal_callback_outcomes(isolated_state, tmp_path, mon
     entrypoint = make_job_entrypoint(tmp_path)
     for task, expected in (("boom", "failed"), ("timeout", "timed_out"), ("cancel", "cancelled"), ("bad-code", "failed")):
         started = jobs.start_job({}, task, str(tmp_path / f"{task}.out"), entrypoint)
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 20  # teto para maquina carregada; sai assim que termina
         status = None
         while time.monotonic() < deadline:
             status = jobs.read_status(started["id"])

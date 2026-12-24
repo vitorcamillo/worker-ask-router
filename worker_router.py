@@ -800,6 +800,10 @@ def load_cache(create_dir=False):
     return out
 
 
+# Cada gravacao faz fsync: com a maquina carregada, 0,5 s perdia o registro da pausa.
+CACHE_LOCK_WAIT_SECONDS = 5.0
+
+
 def save_cache(updates, clear=()):
     sd = ensure_state_dir(create=True)
     cp = sd / "cache.json"
@@ -815,7 +819,7 @@ def save_cache(updates, clear=()):
         if not _is_regular_fd(fd):
             raise RuntimeError("lock invalido")
         # bounded flock
-        deadline_lock = time.monotonic() + 0.5
+        deadline_lock = time.monotonic() + CACHE_LOCK_WAIT_SECONDS
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

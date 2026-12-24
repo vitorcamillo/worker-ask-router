@@ -1,8 +1,10 @@
+import fcntl
 import stat
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -837,6 +839,20 @@ def test_concurrent_cache_updates_are_merged(fake_env):
     assert stat.S_IMODE((state / "cache.json").stat().st_mode) == 0o600
 
 
+def test_save_cache_espera_a_trava_de_gravacao_lenta(fake_env):
+    """Regressão 24/12: com fsync lento, a espera de 0,5 s perdia o registro da pausa."""
+    wr.save_cache({})
+    fd = os.open(fake_env["state"] / "worker-ask" / "lock", os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    solta = threading.Timer(1, os.close, (fd,))
+    solta.start()
+    try:
+        wr.save_cache({"muse-ask": {"wrapper": "muse-ask", "until": time.time() + 60}})
+    finally:
+        solta.join()
+    assert set(wr.load_cache()) == {"muse-ask"}
+
+
 def test_cooldown_skips_until_expiry_and_retry_overrides(fake_env):
     wr.save_cache({"zcode-worker": {"wrapper": "zcode-worker", "until": time.time() + 60}})
     result = run_cli(fake_env, ["--mode", "plan", "--no-muse", "task"])
@@ -938,7 +954,7 @@ def test_lock_contention_is_bounded(fake_env):
         started = time.monotonic()
         with pytest.raises(RuntimeError, match="timeout"):
             wr.save_cache({})
-        assert time.monotonic() - started < 2
+        assert time.monotonic() - started < wr.CACHE_LOCK_WAIT_SECONDS + 1.5
 
 
 @pytest.mark.parametrize("name", [".env", "auth.json", "secret.key", ".ssh/spec.md"])
