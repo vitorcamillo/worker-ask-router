@@ -302,7 +302,9 @@ def _agora() -> str:
 _OPCAO_NA_URL = r"""(?=[^@\s'"]{0,512}(?<![;,&])--[\w.+/-]{0,128}(?i:password)[123][:=])"""
 _URL_CREDENCIAL = (
     r"""://[^:/@\s'"]*:(?!\d{1,5}[;,&]--[\w.+/-]*(?i:password)[123]\s*[:=])"""
-    r"""(?P<valor>[^/\s'"]+|"""
+    # Priorize o @host antes da opção, mesmo que a senha numerada contenha outro @.
+    r"""(?P<valor>[^/\s'"]+(?=@[^@/\s'"]+[;,&]--[\w.+/-]*(?i:password)[123]\s*[:=])|"""
+    r"""[^/\s'"]+|"""
     r"""(?:(?!\d{1,5}/)|""" + _OPCAO_NA_URL + r""")(?=.{1,4096}@)[^@\s'"]{1,4096})@""",
     r"""://(?![^:/@\s'"]*[;,&]--[\w.+/-]*(?i:password)[123]\s*[:=])"""
     r"""(?P<valor>[^:/@\s'"]{20,}|""" + _OPCAO_NA_URL + r"""[^:/@\s'"]+)@""",

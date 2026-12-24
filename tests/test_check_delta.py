@@ -144,6 +144,13 @@ def test_gate_senha_numerada_com_token_adjacente(separador):
     assert gate._redigir(f"--password1=EXEMPLO{separador}RESTO") == f"--password1={gate._MASCARA}"
 
 
+@pytest.mark.parametrize("separador", [",", "&", ";"])
+def test_gate_url_com_senha_numerada_adjacente(separador):
+    gate = _quality_gate()
+    saida = gate._redigir(f"https://u:abc@host{separador}--password1=se@nha")
+    assert saida == f"https://u:{gate._MASCARA}@host{separador}--password1={gate._MASCARA}"
+
+
 def test_gate_curl_senha_codificada_na_saida():
     gate = _quality_gate()
     trocas = {}
