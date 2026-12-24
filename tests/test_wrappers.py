@@ -152,6 +152,12 @@ if behavior == "fail_stdout_banner_real_error":
 if behavior == "fail_plano_claude":
     print("Credit balance is too low")
     sys.exit(1)
+if behavior == "fail_assinatura_claude":
+    print("Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due")
+    sys.exit(1)
+if behavior == "fail_assinatura_claude_citada":
+    print("O texto Claude Code can't use your Claude subscription aparece no arquivo.")
+    sys.exit(1)
 if behavior == "fail_plano_codex":
     print("ERROR: unexpected status 402 Payment Required", file=sys.stderr)
     sys.exit(1)
@@ -671,6 +677,8 @@ class CodexAskContratoTest(WrapperTestBase):
         """Codex (402) e Claude (sem crédito) informam plano; transcrição não conta."""
         for wrapper, stub, modo, rc in (("codex-ask", "fail_plano_codex", "write", 75),
                                         ("claude-ask", "fail_plano_claude", "plan", 75),
+                                        ("claude-ask", "fail_assinatura_claude", "plan", 75),
+                                        ("claude-ask", "fail_assinatura_claude_citada", "plan", 1),
                                         ("codex-ask", "fail_plano_transcricao", "write", 1)):
             with self.subTest(stub=stub):
                 chave = "STUB_BEHAVIOR_" + wrapper.split("-")[0].upper()

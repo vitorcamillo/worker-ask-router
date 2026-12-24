@@ -202,7 +202,9 @@ fi
 # O CLI imprime o aviso de limite no stdout com stderr vazio; só nesse formato
 # (stderr vazio ou só com linhas "Warning: ", como o aviso de expiração do login;
 # stdout curto, aviso no início) o stdout é tratado como diagnóstico.
-if ! grep -qvE '^(Warning: |$)' "$err" && [ "$(wc -c < "$log")" -le 300 ] && head -n 1 "$log" | grep -qiE "^(you.ve hit your .*limit|claude ai usage limit reached|credit balance is too low)"; then
+# Assinatura encerrada ou pagamento atrasado (texto do Claude Code 2.1.354); "credit balance" e conta por API.
+_plano="^(api error: )?(claude code can.{1,3}t use your claude subscription|credit balance is too low)"
+if ! grep -qvE '^(Warning: |$)' "$err" && [ "$(wc -c < "$log")" -le 600 ] && head -n 1 "$log" | grep -qiE "^(you.ve hit your .*limit|claude ai usage limit reached)|$_plano"; then
   cat "$log" >> "$err"
 fi
 # Diagnostico bruto fica apenas no arquivo privado (0600); o stderr devolvido
@@ -219,9 +221,9 @@ fi
 # de cota como termo inteiro: "permission denied opening /repo/quota.py" e
 # erro comum (palavra solta dentro de caminho), nao rc75.
 _b='(^|[^[:alnum:]_./-])'; _e='([^[:alnum:]_./-]|$)'
-if grep -qiE "^credit balance is too low" "$err"; then
+if grep -qiE "$_plano" "$err"; then
   printf 'worker-ask-quota-reset: %s\nworker-ask-blocked-reason: plano\n' "$(( $(date +%s) + ${WORKER_ASK_PLAN_RETRY:-21600} ))" >&2
-  echo "claude-ask: plano sem credito ou encerrado (exit $rc)$diag_msg" >&2; exit 75
+  echo "claude-ask: plano encerrado ou sem pagamento (exit $rc)$diag_msg" >&2; exit 75
 fi
 if grep -qiE "usage limit|rate limit|${_b}429${_e}|${_b}quota${_e}|limit reached|session limit|weekly limit|hit your .*limit|usage credits" "$err"; then
   [ -n "${WORKER_ASK_QUOTA_HELPER:-}" ] && python3 "$WORKER_ASK_QUOTA_HELPER" "$err" >&2 2>/dev/null
