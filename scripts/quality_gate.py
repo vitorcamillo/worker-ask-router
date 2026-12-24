@@ -684,6 +684,9 @@ def _valor_curl(valor, tipo, trocas):
         if m := re.fullmatch(r"([^:@/]*:)(.+)(@[^@]*)", valor[len(protocolo):], re.S):
             _registrar(m[2], trocas)
             return protocolo + m[1] + _MASCARA + m[3]
+    if tipo == "curl_usuario" and (senha := valor.partition(":")[2]):
+        # Preserve também a variante codificada antes de mascarar partes da senha.
+        _registrar(senha, trocas)
     valor = _mascarar_texto(valor, trocas)
     return _usuario(valor, trocas, "curl") if tipo == "curl_usuario" else valor
 
@@ -703,8 +706,8 @@ def _mascarar_argv(argv, trocas):
         destino_mysql = admin_mysql and (
             arg in {"--host", "--socket"} or re.fullmatch(f"-[{_ANTES_DA_CREDENCIAL[programa]}]*[hS]", arg)
         )
-        # Sem valor colado, -p e --password pedem a senha interativamente.
-        if (admin_mysql and (modo == "porta" or (modo == "segredo" and saida[-1] == "--password"))
+        # Sem valor colado, -p, --password e --password1 a 3 são interativos.
+        if (admin_mysql and (modo == "porta" or (modo == "segredo" and re.fullmatch(r"--password[123]?", saida[-1])))
                 and (arg == "password" or destino_mysql)):
             modo = ""
         if modo == "senha_posicional" or (modo == "porta" and programa == "sshpass"):

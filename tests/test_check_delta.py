@@ -128,6 +128,21 @@ def _quality_gate():
     return modulo
 
 
+@pytest.mark.parametrize("opcao", ["--password1", "--password2", "--password3"])
+def test_gate_mysqladmin_senha_interativa_numerada(opcao):
+    gate = _quality_gate()
+    argv = ["mysqladmin", opcao, "password", "FICTICIO"]
+    assert gate._argv_publico(argv, {}) == argv[:-1] + [gate._MASCARA]
+
+
+def test_gate_curl_senha_codificada_na_saida():
+    gate = _quality_gate()
+    trocas = {}
+    publico = gate._argv_publico(["curl", "--user", "ana:prefixToken=FICTICIO"], trocas)
+    assert publico == ["curl", "--user", "ana:" + gate._MASCARA]
+    assert gate._redigir(gate._ocultar("prefixToken%3DFICTICIO", trocas)) == gate._MASCARA
+
+
 @pytest.mark.parametrize("opcao", ["-fsSu", "-fsSU"])
 def test_gate_oculta_senha_curl_agrupada(opcao):
     gate = _quality_gate()
