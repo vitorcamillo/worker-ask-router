@@ -9,13 +9,20 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import math
+import os
 import re
+import shlex
+import signal
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -54,7 +61,9 @@ _TAXAS = {
     "qa": "qa_pass_rate",
     "e2e": "e2e_pass_rate",
 }
-_SEGREDO = re.compile(r"(?i)(token|password|passwd|secret|api[_-]?key|cookie)\s*[:=]\s*([^\s,;]+)")
+_SEGREDO = re.compile(
+    r"""(?i)(token|password|passwd|secret|api[_-]?key|cookie)["']?\s*[:=]\s*["']?([^\s,;"']+)"""
+)
 
 
 def _numero_mensuravel(valor: Any) -> bool:
@@ -101,83 +110,158 @@ def _percentual(cobertos: int, perdidos: int) -> float | None:
     return None if total <= 0 else round(100 * cobertos / total, 2)
 
 
-def _caminhos_relatorios(raiz: Path, caminho_rel: str) -> list[Path]:
-    """Localiza relatórios no target raiz e nos submodules, sem repetir caminho.
-
-    Em projeto Maven single-module o artefato fica em <raiz>/target/...; em
-    multi-module, em <raiz>/<modulo>/target/.... O padrão "*/target/..." sozinho
-    ignora o root; a junção com dedupe cobre ambos mesmo quando um glob
-    coincidentemente casa o mesmo caminho duas vezes.
-    """
-
-    caminhos = {raiz / caminho_rel, *raiz.glob(f"*/{caminho_rel}")}
-    return sorted(caminhos)
+_RELATORIOS = {
+    "coverage": ("target/site/jacoco/jacoco.xml", "coverage/lcov.info", "lcov.info", "coverage.lcov"),
+    "mutation": ("target/pit-reports/mutations.xml", "reports/mutation/mutation.json"),
+}
+_METRICAS_BLOCO = {
+    "coverage": ("coverage_line_pct", "coverage_branch_pct"),
+    "mutation": ("mutation_score_pct",),
+}
 
 
-def _coletar_metricas_relatorios(raiz: Path) -> dict[str, float]:
-    """Extrai métricas dos artefatos produzidos pelos comandos JaCoCo e PIT."""
+def _fotografar_relatorios(
+    raiz: Path, categoria: str, formatos: dict[Path, str] | None = None
+) -> dict[Path, bytes]:
+    foto = {}
+    diretorios = [raiz]
+    for nivel in range(3):
+        proximos = []
+        for pasta in diretorios:
+            for relativo in _RELATORIOS.get(categoria, ()):
+                try:
+                    real = (pasta / relativo).resolve(strict=True)
+                    if real.is_relative_to(raiz) and real.is_file():
+                        # O destino de um link interno pode ter outra extensão.
+                        if formatos is not None:
+                            formatos[real] = Path(relativo).suffix
+                        resumo = hashlib.sha256()
+                        with real.open("rb") as arquivo:
+                            while trecho := arquivo.read(1024 * 1024):
+                                resumo.update(trecho)
+                        foto[real] = resumo.digest()
+                except (OSError, RuntimeError):
+                    continue
+            if nivel < 2:
+                try:
+                    for filho in pasta.iterdir():
+                        if filho.name.startswith(".") or filho.name == "node_modules":
+                            continue
+                        try:
+                            if filho.resolve(strict=True).is_relative_to(raiz) and filho.is_dir():
+                                proximos.append(filho)
+                        except (OSError, RuntimeError):
+                            continue
+                except OSError:
+                    continue
+        diretorios = proximos
+    return foto
 
-    metricas: dict[str, float] = {}
-    contadores = {"LINE": [0, 0], "BRANCH": [0, 0]}
-    for caminho in _caminhos_relatorios(raiz, "target/site/jacoco/jacoco.xml"):
-        try:
-            relatorio = ET.parse(caminho).getroot()
-        except (ET.ParseError, OSError):
-            continue
-        for contador in relatorio.findall("counter"):
-            tipo = contador.get("type")
-            if tipo not in contadores:
+
+def _fonte(raiz, relatorio, valor):
+    if Path(valor).is_absolute():
+        return str(Path(valor).resolve())
+    for pasta in relatorio.parents:
+        if (pasta / valor).exists():
+            return str((pasta / valor).resolve())
+        if pasta == raiz:
+            break
+    return f"{relatorio.parent}:{valor}"
+
+
+def _ler_lcov(raiz, caminho, linhas, ramos):
+    fonte = None
+    for registro in caminho.read_text(encoding="utf-8-sig").splitlines():
+        tipo, _, valor = registro.partition(":")
+        if tipo == "SF" and valor:
+            fonte = _fonte(raiz, caminho, valor)
+        elif tipo in ("DA", "BRDA") and fonte:
+            if tipo == "DA":
+                numero, hits, *_ = valor.split(",")
+                tabela, chave = linhas, (fonte, int(numero))
+            else:
+                numero, bloco, resto = valor.split(",", 2)
+                ramo, hits = resto.rsplit(",", 1)
+                tabela, chave = ramos, (fonte, int(numero), bloco, ramo)
+                if hits == "-":
+                    hits = "0"
+            tabela[chave] = (int(hits) > 0) or tabela.get(chave, False)
+        elif tipo == "end_of_record":
+            fonte = None
+
+
+def _finalizar_relatorio(raiz, caminho, reserva, antes):
+    # Um touch pode criar um arquivo vazio. Nesse caso, preserve o original.
+    if caminho.resolve() != caminho or not caminho.is_relative_to(raiz):
+        raise OSError(f"destino do relatório mudou; original preservado em {reserva}")
+    if caminho.is_file() and caminho.stat().st_size:
+        antes.pop(caminho)
+        reserva.unlink()
+    else:
+        caminho.parent.mkdir(parents=True, exist_ok=True)
+        reserva.replace(caminho)
+
+
+def _executar_bloco(comandos, raiz, categoria, timeout, gerais):
+    antes = _fotografar_relatorios(raiz, categoria) if categoria in _RELATORIOS else {}
+    with ExitStack() as pilha:
+        if antes:
+            pasta = Path(tempfile.mkdtemp(dir=raiz, prefix=".quality-gate-"))
+            pilha.callback(pasta.rmdir)
+            for indice, caminho in enumerate(antes):
+                reserva = pasta / str(indice)
+                try:
+                    caminho.rename(reserva)
+                except OSError:
+                    # Sem permissão de mover, ainda exija mudança de conteúdo.
+                    continue
+                pilha.callback(_finalizar_relatorio, raiz, caminho, reserva, antes)
+        resultados = [_executar_comando(cmd, raiz, timeout, gerais) for cmd in comandos]
+    return resultados, antes
+
+
+def _medir(raiz, categoria, antes) -> dict[str, float]:
+    linhas, ramos = {}, {}
+    totais = {"LINE": [0, 0], "BRANCH": [0, 0], "MUT": [0, 0]}
+    try:
+        formatos = {}
+        for caminho, foto in _fotografar_relatorios(raiz, categoria, formatos).items():
+            if antes.get(caminho) == foto:
                 continue
-            contadores[tipo][0] += int(contador.get("covered", "0"))
-            contadores[tipo][1] += int(contador.get("missed", "0"))
-    linhas = _percentual(*contadores["LINE"])
-    branches = _percentual(*contadores["BRANCH"])
-    if linhas is not None:
-        metricas["coverage_line_pct"] = linhas
-    if branches is not None:
-        metricas["coverage_branch_pct"] = branches
-
-    total_mutacoes = 0
-    mutacoes_detectadas = 0
-    for caminho in _caminhos_relatorios(raiz, "target/pit-reports/mutations.xml"):
-        try:
-            relatorio = ET.parse(caminho).getroot()
-        except (ET.ParseError, OSError):
-            continue
-        for mutacao in relatorio.findall("mutation"):
-            total_mutacoes += 1
-            detectada = str(mutacao.get("detected", "")).lower() == "true"
-            if detectada or mutacao.get("status") == "KILLED":
-                mutacoes_detectadas += 1
-    mutacao = _percentual(mutacoes_detectadas, total_mutacoes - mutacoes_detectadas)
-    if mutacao is not None:
-        metricas["mutation_score_pct"] = mutacao
-    return metricas
-
-
-def _coletar_metricas_categoria(raiz: Path, categoria: str) -> dict[str, float]:
-    """Evita que artefato residual de outra ferramenta sobrescreva a prova do bloco."""
-
-    todas = _coletar_metricas_relatorios(raiz)
-    permitidas = {
-        "coverage": {"coverage_line_pct", "coverage_branch_pct"},
-        "mutation": {"mutation_score_pct"},
-    }.get(categoria, set())
-    return {nome: valor for nome, valor in todas.items() if nome in permitidas}
-
-
-def _limpar_relatorios_criticos(raiz: Path, categoria: str) -> None:
-    caminho_rel = {
-        "coverage": "target/site/jacoco/jacoco.xml",
-        "mutation": "target/pit-reports/mutations.xml",
-    }.get(categoria)
-    if caminho_rel is None:
-        return
-    for caminho in _caminhos_relatorios(raiz, caminho_rel):
-        try:
-            caminho.unlink()
-        except FileNotFoundError:
-            pass
+            if formatos[caminho] == ".xml":
+                raiz_xml = ET.parse(caminho).getroot()
+                if categoria == "coverage":
+                    for contador in raiz_xml.findall("counter"):
+                        tipo = contador.get("type")
+                        if tipo in ("LINE", "BRANCH"):
+                            totais[tipo][0] += int(contador.attrib["covered"])
+                            totais[tipo][1] += int(contador.attrib["missed"])
+                else:
+                    for item in raiz_xml.findall("mutation"):
+                        detectada = item.get("detected", "").lower() == "true" or item.get("status") == "KILLED"
+                        totais["MUT"][int(not detectada)] += 1
+            elif categoria == "coverage":
+                _ler_lcov(raiz, caminho, linhas, ramos)
+            else:
+                dados = json.loads(caminho.read_text(encoding="utf-8"))
+                for arquivo in dados["files"].values():
+                    for item in arquivo["mutants"]:
+                        status = item["status"]
+                        if status in ("Killed", "Timeout"):
+                            totais["MUT"][0] += 1
+                        elif status in ("Survived", "NoCoverage"):
+                            totais["MUT"][1] += 1
+    except (ET.ParseError, OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
+        return {}
+    for tipo, tabela in (("LINE", linhas), ("BRANCH", ramos)):
+        cobertos = sum(tabela.values())
+        totais[tipo][0] += cobertos
+        totais[tipo][1] += len(tabela) - cobertos
+    tipos = ("LINE", "BRANCH") if categoria == "coverage" else ("MUT",)
+    return {
+        nome: valor for nome, tipo in zip(_METRICAS_BLOCO[categoria], tipos)
+        if (valor := _percentual(*totais[tipo])) is not None
+    }
 
 
 def _agora() -> str:
@@ -185,16 +269,23 @@ def _agora() -> str:
 
 
 def _redigir(texto: str, limite: int = 2000) -> str:
+    texto = re.sub(r"""(://[^:/@\s'"]*:)[^/\s'"]+@""", r"\1[REDACTED]@", texto)
+    texto = _mascarar_texto(texto, {}, saida=True)
     texto = _SEGREDO.sub(r"\1=[REDACTED]", texto)
     texto = re.sub(r"\b(?:sk|ghp|github_pat)_[A-Za-z0-9_\-]{12,}\b", "[REDACTED]", texto)
+    texto = re.sub(r"(?i)\bbearer\s+[A-Za-z0-9._\-]+", "Bearer [REDACTED]", texto)
+    texto = re.sub(
+        r"\b(?:xox[bpars]|xapp|AKIA|ASIA)[A-Za-z0-9\-_]{10,}\b", "[REDACTED]", texto
+    )
     return texto[-limite:]
 
 
-def _evidencia_existe(relatorio: dict[str, Any], item: Any) -> bool:
+def _evidencia_existe(relatorio: dict[str, Any], check: dict[str, Any], item: Any) -> bool:
     if not isinstance(item, str) or not item.strip():
         return False
     if item in {"command_results", "stdout", "stderr"}:
-        return True
+        resultados = check.get("command_results")
+        return isinstance(resultados, list) and len(resultados) > 0
     caminho = item.split("#", 1)[0]
     if caminho.startswith(("http://", "https://")):
         return True
@@ -268,12 +359,33 @@ def validar_relatorio(relatorio: dict[str, Any]) -> list[str]:
                 erros.append(f"{categoria}: N/A exige evidence")
         elif aplicavel is False:
             erros.append(f"{categoria}: applicable=false exige status N/A")
-        if status == "PASS" and not (evidencia or check.get("command_results")):
-            erros.append(f"{categoria}: PASS exige commands ou evidence")
+        if status == "PASS":
+            resultados = check.get("command_results")
+            if not isinstance(resultados, list) or not resultados:
+                erros.append(f"{categoria}: PASS exige command_results não vazio")
+            elif any(
+                not isinstance(item, dict) or type(item.get("returncode")) is not int or item["returncode"] != 0
+                for item in resultados
+            ):
+                erros.append(f"{categoria}: PASS exige todos os command_results com returncode 0")
+            comandos = check.get("commands")
+            if not isinstance(comandos, list) or not all(map(_argv, comandos)):
+                erros.append(f"{categoria}: commands deve ser uma lista de argv[]")
+            elif isinstance(resultados, list):
+                if len(comandos) != len(resultados):
+                    erros.append(
+                        f"{categoria}: commands declara {len(comandos)} comando(s) e "
+                        f"command_results traz {len(resultados)} resultado(s)"
+                    )
+                for i, (comando, resultado) in enumerate(zip(comandos, resultados)):
+                    if not isinstance(resultado, dict) or resultado.get("argv") != comando:
+                        erros.append(f"{categoria}: command_results[{i}] não corresponde a commands[{i}]")
         if status in {"FAIL", "BLOCKED"}:
             erros.append(f"{categoria}: {status} ({motivo or 'sem motivo'})")
         if status in {"PASS", "N/A"}:
-            invalidas = [item for item in evidencia if not _evidencia_existe(relatorio, item)]
+            invalidas = [
+                item for item in evidencia if not _evidencia_existe(relatorio, check, item)
+            ]
             if invalidas:
                 erros.append(
                     f"{categoria}: evidence inexistente ({', '.join(map(str, invalidas))})"
@@ -339,34 +451,346 @@ def _argv(command: Any) -> list[str] | None:
     return command
 
 
-def _executar_comando(command: list[str], root: Path, timeout: float) -> dict[str, Any]:
+_MASCARA = "[REDACTED]"
+_CREDENCIAL_CURTA = {
+    **dict.fromkeys((
+        "mysql mysqldump mysqladmin mysqlimport mysqlcheck mysqlshow mysqlslap mysqlsh mariadb "
+        "mariadb-dump mariadb-admin mycli sshpass mongo mongosh mongodump mongorestore mongoexport "
+        "mongoimport rabbitmqadmin 7z 7za 7zr rar unrar"
+    ).split(), "p"),
+    **dict.fromkeys("zip unzip sqlcmd bcp isql".split(), "P"),
+    **dict.fromkeys(("redis-cli", "valkey-cli"), "a"),
+    "curl": "b",
+    **dict.fromkeys("ldapsearch ldapadd ldapmodify ldapdelete ldapwhoami".split(), "w"),
+}
+_SEM_CREDENCIAL_CURTA = set((
+    "mvn mvnw gradle gradlew pytest npm pnpm yarn bun tsc cargo go git patch find grep egrep rg xargs "
+    "cp mkdir tar rsync ssh scp sftp ps ss lsof psql pg_dump pg_restore pg_isready createdb nc nmap "
+    "curl wget make sed awk docker podman nerdctl docker-compose kubectl helm az oc buildah skopeo "
+    "uv uvx poetry pipenv pdm hatch bundle playwright vitest jest mocha eslint prettier next vite serve "
+    "http-server ruff mypy tox nox coverage mutmut stryker tee ls cat echo unshare screen tmux"
+).split())
+_ENVOLTORIOS = {
+    "sudo": "ugpCDhRrTtU", "doas": "uC", "env": "uC", "timeout": "ks", "nice": "n", "ionice": "cnp",
+    "stdbuf": "ioe", "nohup": "", "time": "fo", "setsid": "", "command": "", "exec": "a", "xvfb-run": "ns",
+    "sshpass": "fdP", "npx": "p", "bunx": "", "python": "WX", "node": "pr", "java": "p", "ruby": "", "perl": "",
+    "php": "", "deno": "", "bash": "", "sh": "", "zsh": "",
+}
+
+
+def _registrar(valor, trocas):
+    variantes = re.findall(r"=([^;&,\s]+)", valor)
+    if _MASCARA not in valor:
+        if valor:
+            trocas.setdefault(valor, _MASCARA)
+        variantes += [
+            re.sub("^(=|pass:)", "", valor), re.split(r"[&;,\s]", valor)[0],
+            valor.rstrip(")]}").strip("\"'"), urllib.parse.unquote(valor),
+            urllib.parse.quote(valor, safe=""),
+        ]
+    for variante in variantes:
+        if len(variante) >= 4 and _MASCARA not in variante:
+            trocas.setdefault(variante, _MASCARA)
+
+
+def _ocultar(texto, trocas):
+    if not trocas:
+        return texto
+    padrao = "|".join(
+        re.escape(chave) if len(chave) >= 8 else rf"(?<!\w){re.escape(chave)}(?!\w)"
+        for chave in sorted(trocas, key=len, reverse=True)
+    )
+    return re.sub(padrao, lambda m: trocas[m[0]], texto)
+
+
+def _chave_sensivel(nome, valor=""):
+    if nome.lower().startswith("--no-"):
+        return False
+    nome = re.sub(r"([a-z])([A-Z])", r"\1_\2", nome.lstrip("-")).lower()
+    if nome in ("pwd", "oldpwd") and valor.startswith(("/", "~", "$")):
+        return False
+    if nome.endswith("pass"):
+        return not nome.endswith(("bypass", "compass", "surpass", "trespass"))
+    return bool(re.search(
+        r"(?:passwords?|passwd|passphrase|senha|secret|token|cookie|credentials?|authorization|bearer|"
+        r"(?:api|access|private|secret|signing|encryption|auth)[_-]?key|pwd)$", nome
+    ))
+
+
+_PASS_TESTE = re.compile(r"(?:[ \t]*--- )?PASS:[ \t]+")
+
+
+def _mascarar_texto(texto, trocas, saida=False):
+    def substituir(m):
+        valor = m["valor"]
+        grupos = m.groupdict()
+        if (_MASCARA in valor and "cookie" not in grupos) or (
+            "nome" in grupos and not _chave_sensivel(m["nome"], valor)
+        ):
+            return m[0]
+        # Na saída de teste, "PASS: TestX" e "pass=12" são resultado, não senha.
+        if saida and grupos.get("nome", "").lower() == "pass" and not m["aspas"]:
+            anterior = m.string[m.start() - 1] if m.start() else " "
+            if valor.isdecimal() and (anterior.isspace() or anterior in "(["):
+                return m[0]
+            if (anterior, valor[-1:]) in {("(", ")"), ("[", "]")} and valor[:-1].isdecimal():
+                return m[0]
+            inicio_linha = m.string.rfind("\n", 0, m.start()) + 1
+            if _PASS_TESTE.fullmatch(m.string, inicio_linha, m.start("valor")):
+                return m[0]
+        _registrar(valor, trocas)
+        inicio = m.start("valor") - m.start()
+        return m[0][:inicio] + _MASCARA + m[0][inicio + len(valor):]
+
+    # Cada padrão começa em ponto fixo ou início de palavra: sem isso o custo é quadrático.
+    for padrao in (
+        r"""://[^:/@\s'"]*:(?P<valor>[^/\s'"]+|(?!\d{1,5}/)(?=.{1,4096}@)[^@\s'"]{1,4096})@""",
+        r"""://(?P<valor>[^:/@\s'"]{20,})@""",
+        r"""(?i)(?:authorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token|digest|apikey)\s+)?|\bbearer\s+)(?P<valor>[^\s'";,]+)""",
+        r"""(?i)(?P<cookie>cookie)["']?\s*:\s*["']?(?P<valor>[^\r\n"']+)""",
+        r"""(?<![\w.+/-])(?P<nome>[\w.+/-]*(?i:pass|passwords?|passwd|passphrase|senha|secret|token|cookie|credentials?|key|pwd))"""
+        r"""["']?\s*[:=](?!//)\s*(?P<aspas>["'])?(?P<valor>(?(aspas)(?:\\.|[^\\])*?|[^\s&;,"']+))(?(aspas)(?P=aspas))""",
+        r"\b(?P<valor>(?:(?:sk[_-]|gh[pousr]_|github_pat_|glpat-)[\w-]{12,}|(?:xox[bpars]|xapp|AKIA|ASIA)[\w-]{10,}))",
+    ):
+        texto = re.sub(padrao, substituir, texto)
+    return texto
+
+
+_PALAVRA = re.compile(r"""[;&|()<>\n`]|(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s;&|()<>`"'\\])+|["'\\]""")
+
+
+def _mascarar_shell(texto, trocas):
+    partes, grupo = [], []
+
+    def fechar():
+        valores = [valor for _, valor in grupo]
+        for (indice, valor), novo in zip(grupo, _mascarar_argv(valores, trocas)):
+            if valor != novo:
+                partes[indice] = shlex.quote(novo) if " " in novo else novo
+        grupo.clear()
+
+    fim = 0
+    for m in _PALAVRA.finditer(texto):
+        partes.extend((texto[fim:m.start()], m[0]))
+        fim = m.end()
+        if m[0] in ";&|()<>\n`":
+            fechar()
+        else:
+            try:
+                valor, = shlex.split(m[0])
+            except ValueError:
+                valor = m[0]
+            grupo.append((len(partes) - 1, valor))
+    fechar()
+    return _mascarar_texto("".join(partes) + texto[fim:], trocas)
+
+
+def _mascarar_livre(arg, trocas):
+    inicio = 0
+    for m in re.finditer("=", arg):
+        nome = arg[inicio:m.start()]
+        if not re.fullmatch(r"[\w.:/+-]+", nome):
+            break
+        inicio = m.end()
+        if _chave_sensivel(nome, arg[inicio:]):
+            _registrar(arg[inicio:], trocas)
+            return arg[:inicio] + _MASCARA
+    if re.search(r"\s", arg):
+        return _mascarar_shell(arg, trocas)
+    return _mascarar_texto(arg, trocas)
+
+
+def _usuario(valor, trocas, programa):
+    usuario, sep, senha = valor.partition(":")
+    if not sep or (programa != "curl" and re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", valor)):
+        return _mascarar_texto(valor, trocas)
+    if not senha:
+        if len(usuario) < 16:
+            return valor
+        _registrar(usuario, trocas)
+        return _MASCARA + ":"
+    _registrar(senha, trocas)
+    return usuario + ":" + _MASCARA
+
+
+def _mascarar_argv(argv, trocas):
+    programa = espera = ""
+    posicao, login = True, False
+    saida = []
+    for arg in argv:
+        modo, espera = espera, ""
+        novo = arg
+        nome, igual, valor = arg.partition("=")
+        letra = arg[1:2]
+        aceita_usuario = programa not in {"docker", "podman", "nerdctl", "docker-compose", "kubectl", "git"}
+        if arg.startswith("-") and modo == "usuario" and (
+            ":" not in arg or (igual and re.fullmatch(r"--[\w.-]+", nome))
+            or letra == _CREDENCIAL_CURTA.get(programa)
+        ):
+            modo = ""
+        elif modo in ("segredo", "porta", "incerto") and arg.startswith("-"):
+            # Uma opção booleana pode preceder outra que recebe credenciais.
+            if (nome in ("--user", "--proxy-user", "--auth")
+                    or (nome.startswith("--") and _chave_sensivel(nome, valor))
+                    or (len(arg) == 2 and (letra in "pPuU" or letra == _CREDENCIAL_CURTA.get(programa)))
+                    or (modo in ("porta", "incerto") and re.fullmatch(r"-[a-zA-Z]", arg))):
+                modo = ""
+            elif not igual and _chave_sensivel(nome):
+                # Ambíguo: pode ser tanto uma senha como uma opção de um hífen.
+                espera = "segredo"
+        if modo in ("segredo", "porta", "usuario", "incerto") or (modo and not arg.startswith("-")):
+            if modo == "shell":
+                novo = _mascarar_shell(arg, trocas)
+            elif modo == "usuario":
+                novo = _usuario(arg, trocas, programa)
+            elif (modo == "proprio" or (modo == "incerto" and re.fullmatch(r"\d{1,5}", arg))
+                  or (modo in ("porta", "incerto") and re.fullmatch(r"\d{1,5}(:\d{1,5})+(/\w+)?", arg))):
+                novo = _mascarar_livre(arg, trocas)
+            else:
+                _registrar(arg, trocas)
+                novo = _MASCARA
+        elif arg == "--":
+            posicao = True
+        elif not arg.startswith("-") or arg == "-":
+            novo = _mascarar_livre(arg, trocas)
+            base = re.split(r"[/\\]", arg)[-1].lower()
+            base = re.sub(r"\d+(?:\.\d+)*$", "", re.sub(r"\.(exe|cmd|bat)$", "", base))
+            if posicao and (re.match(r"\w+=", arg) or (
+                programa == "timeout" and re.fullmatch(r"\d+(\.\d+)?[smhd]?", arg)
+            )):
+                pass
+            elif posicao or (base in _CREDENCIAL_CURTA and (
+                not re.search(r"[/\\]", arg) or re.match(r"^(?:[A-Za-z]:)?[/\\]", arg)
+            )):
+                programa, login = base, False
+                posicao = programa in _ENVOLTORIOS
+            elif saida[-1:] == ["set"] and _chave_sensivel(arg):
+                espera = "segredo"
+            elif arg == "login":
+                login = True
+            elif arg in ("run", "exec") and programa in {"uv", "poetry", "pipenv", "pdm", "hatch", "bundle", "pnpm"}:
+                posicao = True
+        elif programa in {"bash", "sh", "zsh"} and re.fullmatch(r"-[a-zA-Z]*c", arg):
+            espera = "shell"
+        elif aceita_usuario and nome in ("--user", "--proxy-user", "--auth"):
+            if igual:
+                novo = nome + "=" + _usuario(valor, trocas, programa)
+            else:
+                espera = "usuario"
+        elif arg.startswith("--") or (_chave_sensivel(nome, valor) and letra != _CREDENCIAL_CURTA.get(programa)):
+            if not igual and _chave_sensivel(nome):
+                espera = "segredo"
+            else:
+                novo = _mascarar_livre(arg, trocas)
+        elif letra in _ENVOLTORIOS.get(programa, ""):
+            if len(arg) == 2:
+                espera = "proprio"
+        elif letra == _CREDENCIAL_CURTA.get(programa) or (login and letra == "p"):
+            if len(arg) == 2:
+                espera = "porta" if letra == "p" else "segredo"
+            else:
+                _registrar(arg[2:].removeprefix("="), trocas)
+                novo = arg[:2] + _MASCARA
+        elif letra in "pP" and programa not in _SEM_CREDENCIAL_CURTA and programa not in _ENVOLTORIOS and programa not in _CREDENCIAL_CURTA:
+            if len(arg) == 2:
+                espera = "incerto"
+            elif not re.fullmatch(r"[a-z][a-z-]*|\d+|\d{1,5}(:\d{1,5})+(/\w+)?", arg[2:]):
+                _registrar(arg[2:].removeprefix("="), trocas)
+                novo = arg[:2] + _MASCARA
+        elif programa in _ENVOLTORIOS and arg == "-u":
+            pass  # `python -u script`: a opção não recebe valor.
+        elif aceita_usuario and (re.fullmatch(r"-[a-zA-Z]*[uU]", arg) or (
+            programa in ("http", "https") and arg == "-a"
+        )):
+            espera = "usuario"
+        elif aceita_usuario and re.match(r"^-[uU][\w.@+-]+:", arg):
+            novo = arg[:2] + _usuario(arg[2:], trocas, programa)
+        else:
+            novo = _mascarar_livre(arg, trocas)
+        if arg and novo != arg:
+            trocas.setdefault(arg, novo)
+        saida.append(novo)
+    return saida
+
+
+def _argv_publico(argv, trocas):
+    return [_ocultar(item, trocas) for item in _mascarar_argv(argv, trocas)]
+
+
+def _comandos_publicos(comandos, gerais, coleta=False):
+    def publicar(item):
+        trocas = {} if coleta else gerais.copy()
+        if _argv(item):
+            publico = _argv_publico(item, trocas)
+        elif isinstance(item, str):
+            publico = _ocultar(_mascarar_shell(item, trocas), trocas)
+        else:
+            return "[comando inválido]"
+        if coleta:
+            gerais.update(trocas)
+        return publico
+
+    if _argv(comandos) or not isinstance(comandos, list):
+        return publicar(comandos)
+    return [publicar(item) for item in comandos]
+
+
+def _executar_comando(command: list[str], root: Path, timeout: float, trocas=None) -> dict[str, Any]:
     inicio = time.monotonic()
-    base: dict[str, Any] = {"argv": command}
+    trocas = dict(trocas or {})
+    base: dict[str, Any] = {"argv": _argv_publico(command, trocas)}
     try:
-        processo = subprocess.run(
+        # start_new_session cria um grupo próprio para o comando: no timeout o
+        # killpg derruba também os netos (forks do Maven/PIT), não só o filho direto.
+        processo = subprocess.Popen(
             command,
             cwd=root,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
-            check=False,
             shell=False,
+            start_new_session=True,
         )
     except FileNotFoundError as exc:
         base.update(returncode=None, error=f"comando não encontrado: {exc}")
-    except subprocess.TimeoutExpired as exc:
-        base.update(
-            returncode=None,
-            error=f"timeout após {timeout:.1f}s",
-            stdout=_redigir(str(exc.stdout or "")),
-            stderr=_redigir(str(exc.stderr or "")),
-        )
+    except OSError as exc:
+        # Sem permissão de execução ou formato inválido: falha do comando, não do gate.
+        base.update(returncode=None, error=f"comando não executado: {exc}")
     else:
-        base.update(
-            returncode=processo.returncode,
-            stdout=_redigir(processo.stdout),
-            stderr=_redigir(processo.stderr),
-        )
+        try:
+            stdout, stderr = processo.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # Windows não tem os.killpg (e ignora start_new_session): mata só o filho.
+            if hasattr(os, "killpg"):
+                try:
+                    os.killpg(processo.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    processo.kill()
+            else:
+                processo.kill()
+            try:
+                stdout, stderr = processo.communicate(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                # Neto que saiu do grupo (setsid próprio) pode segurar o pipe:
+                # fechar os pipes destrava em vez de esperar o neto terminar.
+                for stream in (processo.stdout, processo.stderr):
+                    if stream is not None:
+                        stream.close()
+                stdout, stderr = "", ""
+            base.update(
+                returncode=None,
+                error=f"timeout após {timeout:.1f}s",
+                stdout=_redigir(_ocultar(stdout or "", trocas)),
+                stderr=_redigir(_ocultar(stderr or "", trocas)),
+            )
+        else:
+            base.update(
+                returncode=processo.returncode,
+                stdout=_redigir(_ocultar(stdout, trocas)),
+                stderr=_redigir(_ocultar(stderr, trocas)),
+            )
+    if "error" in base:
+        base["error"] = _ocultar(base["error"], trocas)
     base["duration_s"] = round(time.monotonic() - inicio, 3)
     return base
 
@@ -378,42 +802,55 @@ def executar_plano(
 
     relatorio = copy.deepcopy(plano)
     raiz = Path(root or plano.get("project_root") or ".").resolve()
+    if not isinstance(relatorio.get("metrics"), dict):
+        relatorio["metrics"] = {}
+    metricas = relatorio["metrics"]
+    metricas.update(dict.fromkeys(METRICAS))
+    gerais = {}
+    for check in plano["checks"].values():
+        _comandos_publicos(check.get("commands", []), gerais, coleta=True)
+    for categoria, check in relatorio["checks"].items():
+        check["command_results"] = []
+        check["commands"] = _comandos_publicos(plano["checks"][categoria].get("commands", []), gerais)
+
     for categoria in CATEGORIAS:
         check = relatorio["checks"].get(categoria, {})
         if check.get("applicable") is False:
             check["status"] = "N/A"
             continue
-        comandos = check.get("commands") or []
-        _limpar_relatorios_criticos(raiz, categoria)
-        resultados: list[dict[str, Any]] = []
-        comandos_invalidos = False
-        for comando in comandos:
-            argv = _argv(comando)
-            if argv is None:
-                comandos_invalidos = True
-                resultados.append(
-                    {"argv": comando, "returncode": None, "error": "command deve ser argv[]"}
-                )
-                continue
-            resultados.append(_executar_comando(argv, raiz, timeout))
-        check["command_results"] = resultados
+        comandos = plano["checks"].get(categoria, {}).get("commands")
         if not comandos:
             check["status"] = "BLOCKED"
             check["reason"] = "nenhum comando foi declarado"
-        elif comandos_invalidos or any(item.get("returncode") != 0 for item in resultados):
+            continue
+        if not isinstance(comandos, list) or not all(map(_argv, comandos)):
+            check["status"] = "BLOCKED"
+            check["reason"] = "commands deve ser uma lista de argv[]"
+            continue
+        resultados, antes = _executar_bloco(comandos, raiz, categoria, timeout, gerais)
+        check["command_results"] = resultados
+        if any(item.get("returncode") != 0 for item in resultados):
             check["status"] = "FAIL"
             check["reason"] = "um ou mais comandos falharam; consulte command_results"
-        else:
-            metric_name = _TAXAS.get(categoria)
-            if metric_name:
-                aprovados = sum(item.get("returncode") == 0 for item in resultados)
-                relatorio.setdefault("metrics", {})[metric_name] = round(
-                    100 * aprovados / len(resultados), 2
+            continue
+        if categoria in _TAXAS:
+            metricas[_TAXAS[categoria]] = 100.0
+        if categoria in _METRICAS_BLOCO:
+            medidas = _medir(raiz, categoria, antes)
+            metricas.update(medidas)
+            faltam = [nome for nome in _METRICAS_BLOCO[categoria] if nome not in medidas]
+            if faltam:
+                check["status"] = "BLOCKED"
+                check["reason"] = (
+                    f"faltam medições da execução atual ({', '.join(faltam)}): "
+                    "relatório ausente, antigo, ilegível ou fora do projeto"
                 )
-            if categoria in {"coverage", "mutation"}:
-                relatorio.setdefault("metrics", {}).update(
-                    _coletar_metricas_categoria(raiz, categoria)
-                )
+                continue
+        check["status"] = "PASS"
+
+    for categoria in CATEGORIAS:
+        check = relatorio["checks"].get(categoria, {})
+        if check.get("status") == "PASS":
             problemas = _problemas_threshold_categoria(
                 categoria, check, relatorio.get("metrics", {})
             )
@@ -426,14 +863,6 @@ def executar_plano(
                 check["evidence"] = list(
                     dict.fromkeys([*check.get("evidence", []), "command_results"])
                 )
-    # Artefatos críticos podem ser limpos por uma categoria posterior (por exemplo,
-    # `clean test` da cobertura remove os XML do PIT). A métrica medida no próprio bloco é
-    # a evidência autoritativa; a coleta final serve apenas para preencher o que ainda falta.
-    finais = _coletar_metricas_relatorios(raiz)
-    metricas = relatorio.setdefault("metrics", {})
-    for nome, valor in finais.items():
-        if not _numero_mensuravel(metricas.get(nome)):
-            metricas[nome] = valor
     relatorio["finished_at"] = _agora()
     return relatorio
 

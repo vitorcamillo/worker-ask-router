@@ -85,4 +85,9 @@ python3 scripts/quality_gate.py run --root . --plan quality-gate.json --output q
 python3 scripts/quality_gate.py verify --report quality-gate-result.json
 ```
 
+O `run` zera as métricas do plano e só aceita cobertura e mutação geradas pelos comandos do próprio
+bloco. `quality-gate-qa-rede.json` é o registro histórico da execução de 29/11/2026: o `verify` ainda o
+aprova, mas a cobertura dele está `N/A` e os percentuais vieram de fora do bloco, então um `run` novo
+deixa `metrics` bloqueado. Para reexecutar, marque `metrics` como `N/A` com motivo.
+
 A mutação é uma amostra explícita das invariantes do roteador e da autenticação, não prova exaustiva. O launcher valida pontos específicos do bundle e falha fechado quando uma atualização os altera.

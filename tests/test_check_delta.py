@@ -154,7 +154,7 @@ def test_coverage_completo_grava_jacoco_e_zera_perdas(tmp_path):
     assert contadores["BRANCH"] == (2, 0)
 
     # O quality_gate precisa enxergar a métrica a partir do XML gerado.
-    coletado = _quality_gate()._coletar_metricas_relatorios(repo)
+    coletado = _quality_gate()._medir(repo, "coverage", {})
     assert coletado["coverage_line_pct"] == 100.0
     assert coletado["coverage_branch_pct"] == 100.0
 
@@ -233,7 +233,7 @@ def test_mutacao_forte_score_100(tmp_path):
     mutacoes = xml.findall("mutation")
     assert mutacoes
     assert all(mutacao.get("detected") == "true" for mutacao in mutacoes)
-    coletado = _quality_gate()._coletar_metricas_relatorios(repo)
+    coletado = _quality_gate()._medir(repo, "mutation", {})
     assert coletado["mutation_score_pct"] == 100.0
 
 
