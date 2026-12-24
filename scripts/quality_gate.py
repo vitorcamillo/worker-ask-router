@@ -299,6 +299,11 @@ def _agora() -> str:
 
 
 def _redigir(texto: str, limite: int = 2000) -> str:
+    # Em opções numeradas, //, &, ; e vírgula podem fazer parte da senha.
+    texto = re.sub(
+        r"""(?i)(?<![\w.+/-])(--[\w.+/-]*password[123]\s*[:=]\s*)([^\s"']+)""",
+        r"\1[REDACTED]", texto,
+    )
     texto = re.sub(r"""(://[^:/@\s'"]*:)[^/\s'"]+@""", r"\1[REDACTED]@", texto)
     texto = _mascarar_texto(texto, {}, saida=True)
     texto = _SEGREDO.sub(r"\1=[REDACTED]", texto)
@@ -609,7 +614,7 @@ def _mascarar_texto(texto, trocas, saida=False):
         r"""://(?P<valor>[^:/@\s'"]{20,})@""",
         r"""(?i)(?:authorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token|digest|apikey)\s+)?|\bbearer\s+)(?P<valor>[^\s'";,]+)""",
         r"""(?i)(?P<cookie>cookie)["']?\s*:\s*["']?(?P<valor>[^\r\n"']+)""",
-        r"""(?<![\w.+/-])(?P<nome>[\w.+/-]*(?i:pass|passwords?|passwd|passphrase|senha|secret|token|cookie|credentials?|key|pwd))"""
+        r"""(?<![\w.+/-])(?P<nome>[\w.+/-]*(?i:pass|passwords?[123]?|passwd|passphrase|senha|secret|token|cookie|credentials?|key|pwd))"""
         r"""["']?\s*[:=](?!//)\s*(?P<aspas>["'])?(?P<valor>(?(aspas)(?:\\.|[^\\])*?|[^\s&;,"']+))(?(aspas)(?P=aspas))""",
         r"\b(?P<valor>(?:(?:sk[_-]|gh[pousr]_|github_pat_|glpat-)[\w-]{12,}|(?:xox[bpars]|xapp|AKIA|ASIA)[\w-]{10,}))",
     ):
@@ -684,9 +689,9 @@ def _valor_curl(valor, tipo, trocas):
         if m := re.fullmatch(r"([^:@/]*:)(.+)(@[^@]*)", valor[len(protocolo):], re.S):
             _registrar(m[2], trocas)
             return protocolo + m[1] + _MASCARA + m[3]
-    if tipo == "curl_usuario" and (senha := valor.partition(":")[2]):
-        # Preserve também a variante codificada antes de mascarar partes da senha.
-        _registrar(senha, trocas)
+    if tipo == "curl_usuario":
+        # Registra a senha original antes de o texto ser transformado.
+        _usuario(valor, trocas, "curl")
     valor = _mascarar_texto(valor, trocas)
     return _usuario(valor, trocas, "curl") if tipo == "curl_usuario" else valor
 
@@ -706,7 +711,7 @@ def _mascarar_argv(argv, trocas):
         destino_mysql = admin_mysql and (
             arg in {"--host", "--socket"} or re.fullmatch(f"-[{_ANTES_DA_CREDENCIAL[programa]}]*[hS]", arg)
         )
-        # Sem valor colado, -p, --password e --password1 a 3 são interativos.
+        # Sem valor colado, -p e --password pedem a senha interativamente.
         if (admin_mysql and (modo == "porta" or (modo == "segredo" and re.fullmatch(r"--password[123]?", saida[-1])))
                 and (arg == "password" or destino_mysql)):
             modo = ""
