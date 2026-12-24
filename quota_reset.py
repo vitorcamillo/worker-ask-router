@@ -12,6 +12,8 @@ import time
 MAX_RESET_SECONDS = 366 * 86400
 MAX_BYTES = 65536
 MARKER = "worker-ask-quota-reset: "
+# Linha extra dos wrappers: plano encerrado ou nao pago (nao e cota que volta sozinha).
+PLAN_MARKER = b"worker-ask-blocked-reason: plano"
 
 
 def timestamp(value, now):

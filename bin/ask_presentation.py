@@ -55,7 +55,7 @@ MODE_LABELS = {
     "consulta": "consulta",
 }
 REASONS = {"cooldown": "em espera", "ausente": "ausente", "cota": "cota", "timeout": "timeout",
-           "ocupado": "ocupado", "fila": "fila cheia"}
+           "ocupado": "ocupado", "fila": "fila cheia", "plano": "sem plano"}
 DIRECTIVE_PREFIX = b"worker-ask: timeout sem entrega"
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 COLORS = {"head": "1", "ok": "32", "err": "31", "warn": "33", "dim": "2", "directive": "1;33"}

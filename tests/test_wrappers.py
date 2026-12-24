@@ -149,6 +149,16 @@ if behavior == "fail_stdout_banner_real_error":
     print("Warning: aviso qualquer", file=sys.stderr)
     print("erro generico do stub " + name, file=sys.stderr)
     sys.exit(1)
+if behavior == "fail_plano_claude":
+    print("Credit balance is too low")
+    sys.exit(1)
+if behavior == "fail_plano_codex":
+    print("ERROR: unexpected status 402 Payment Required", file=sys.stderr)
+    sys.exit(1)
+if behavior == "fail_plano_transcricao":
+    print("exec: rg 'upgrade to plus|402 Payment Required' docs/", file=sys.stderr)
+    print("ERROR: falha comum", file=sys.stderr)
+    sys.exit(1)
 if behavior == "fail_model":
     print("ERROR: The 'gpt-x' model is not supported when using Codex with a ChatGPT account.", file=sys.stderr)
     sys.exit(1)
@@ -656,6 +666,20 @@ class CodexAskContratoTest(WrapperTestBase):
         self.assertIn(CONTRACT_START, claude[0]["argv"][-1])
         self.assertTrue(claude[0]["argv"][-1].endswith(task))
         self.assertEqual(self.captures("zcode-worker"), [])
+
+    def test_plano_encerrado_sai_75_com_motivo(self):
+        """Codex (402) e Claude (sem crédito) informam plano; transcrição não conta."""
+        for wrapper, stub, modo, rc in (("codex-ask", "fail_plano_codex", "write", 75),
+                                        ("claude-ask", "fail_plano_claude", "plan", 75),
+                                        ("codex-ask", "fail_plano_transcricao", "write", 1)):
+            with self.subTest(stub=stub):
+                chave = "STUB_BEHAVIOR_" + wrapper.split("-")[0].upper()
+                proc = self.run_wrapper(wrapper, ["--cwd", self.cwd, "--mode", modo, "tarefa"],
+                                        behaviors={chave: stub})
+                self.assertEqual(proc.returncode, rc, proc.stderr)
+                linhas = proc.stderr.splitlines()
+                self.assertEqual("worker-ask-blocked-reason: plano" in linhas, rc == 75)
+                self.assertEqual(any(x.startswith("worker-ask-quota-reset: ") for x in linhas), rc == 75)
 
     def test_modelo_indisponivel_desce_para_opus_sem_pool(self):
         proc = self.run_wrapper(

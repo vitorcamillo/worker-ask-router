@@ -755,6 +755,24 @@ tenta_contas() { # tenta <modelo>, girando de conta Go antes de desistir do mode
     fi
   done
 }
+# Assinatura Go encerrada: nenhum modelo Go responde ate pagar. O prazo gravado faz a proxima
+# chamada ir direto aos gratis; vencido, testa de novo (--retry-exhausted do roteador testa ja).
+# Com mais de uma conta Go vale so o rodizio por conta, acima.
+go_plano="$HOME/.local/state/opencode-ask/go-plano.json" go_plano_ate=""
+[ "${OPENCODE_ASK_RETRY_PLANO:-0}" = 1 ] \
+  || go_plano_ate="$(sed -nE 's/^\{"ate": ([0-9]{1,11})\}$/\1/p' "$go_plano" 2>/dev/null)"
+sem_go() { [[ "$1" == opencode-go/* ]] && [ "${go_plano_ate:-0}" -gt "$(date +%s)" ]; }
+assinatura_encerrada() { grep -qiE "subscription[^.]{0,120}has ended" "$tmpd/erros.txt" "$tmpd/stderr.txt" 2>/dev/null; }
+tenta_modelo() { # tenta_contas + registro da assinatura Go encerrada ou reativada
+  tenta_contas "$1"
+  [[ "$1" == opencode-go/* ]] || return 0
+  if [ "$xrc" -eq 0 ]; then rm -f "$go_plano"; return 0; fi
+  assinatura_encerrada || return 0
+  [ "$(python3 -I "$tmpd/contas.py" total "$OC_DB" 2>/dev/null || echo 0)" -lt 2 ] 2>/dev/null || return 0
+  go_plano_ate=$(( $(date +%s) + ${WORKER_ASK_PLAN_RETRY:-21600} ))
+  mkdir -p "${go_plano%/*}" && printf '{"ate": %s}\n' "$go_plano_ate" >"$go_plano.$$" \
+    && mv -f "$go_plano.$$" "$go_plano"
+}
 # Pre-checagem: conta ativa ja marcada como esgotada no estado -> gira antes de gastar a chamada.
 if [ "${OPENCODE_ASK_ACCOUNT_ROTATE:-1}" != 0 ] \
     && [[ "$model" == opencode-go/* ]] && [[ "$model" != *-free ]]; then
@@ -764,8 +782,14 @@ if [ "${OPENCODE_ASK_ACCOUNT_ROTATE:-1}" != 0 ] \
     gira_conta pre "$_ativa_pre" || true
   fi
 fi
-tenta_contas "$model"
+if sem_go "$model"; then
+  rc=1 xrc=1
+  echo "OpenCode Go subscription has ended (pausa registrada)" >"$tmpd/erros.txt"; : >"$tmpd/stderr.txt"
+else
+  tenta_modelo "$model"
+fi
 for prox in "${fallbacks[@]}"; do
+  sem_go "$prox" && [ "$xrc" -ne 0 ] && { echo "opencode-ask: $prox pulado: assinatura Go encerrada" >&2; continue; }
   if [ "$xrc" -ne 0 ] && grep -qiE "free-limit|status:429|quota|rate.?limit|usage limit|limit reached|too many requests|insufficient.?(credits|balance)|subscription[^.]{0,120}has ended|isn.?t included in OpenCode Go|no-route|model unavailable" "$tmpd/erros.txt" "$tmpd/stderr.txt"; then
     [ -n "$(classe "$prox")" ] || {
       echo "opencode-ask: $prox bloqueado pela politica (sem preco no catalogo ou caro); pulando" >&2
@@ -774,7 +798,7 @@ for prox in "${fallbacks[@]}"; do
     sufixo=""
     echo "opencode-ask: $model sem cota; usando $prox$sufixo" >&2
     model="$prox"; effort="$effort0"
-    tenta_contas "$model"
+    tenta_modelo "$model"
   else
     break
   fi
@@ -812,6 +836,10 @@ echo "opencode-ask: erro (rc=$rc${_diag:+; diagnostico privado em $_diag})" >&2
 grep -qiE "free-limit|status:429|quota|rate.?limit|usage limit|limit reached|too many requests|insufficient.?(credits|balance)|subscription[^.]{0,120}has ended|isn.?t included in OpenCode Go|no-route|model unavailable" \
   "$tmpd/erros.txt" && {
     r="$([ -n "${WORKER_ASK_QUOTA_HELPER:-}" ] && python3 "$WORKER_ASK_QUOTA_HELPER" "$tmpd/erros.txt" 2>/dev/null)"
+    if sem_go opencode-go/ && assinatura_encerrada; then
+      printf 'worker-ask-quota-reset: %s\nworker-ask-blocked-reason: plano\n' "$go_plano_ate" >&2
+      exit 75
+    fi
     # Sem data no erro do provedor, estima a volta (1h) para o roteador nao bloquear sem prazo.
     printf '%s\n' "${r:-worker-ask-quota-reset: $(( $(date +%s) + ${OPENCODE_ASK_QUOTA_RETRY:-3600} ))}" >&2
     exit 75

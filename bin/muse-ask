@@ -244,6 +244,12 @@ falha() {
     echo "muse-ask: sem credenciais; rode 'muse login' uma vez (interativo) ou exporte META_API_KEY" >&2
     exit 1
   fi
+  # Plano encerrado ou cobranca pendente: so volta depois de pagar; pausa longa e a cadeia segue.
+  if grep -qiE "API error 402|billing_error|billing verification failed" "$tmpd/erros.txt"; then
+    echo "muse-ask: plano sem pagamento ou encerrado" >&2
+    printf 'worker-ask-quota-reset: %s\nworker-ask-blocked-reason: plano\n' "$(( $(date +%s) + ${WORKER_ASK_PLAN_RETRY:-21600} ))" >&2
+    exit 75
+  fi
   grep -qiE "usage limit|rate limit|429|quota|limit reached|session limit|weekly limit|hit your .*limit|usage credits" \
     "$tmpd/erros.txt" && {
       [ -n "${WORKER_ASK_QUOTA_HELPER:-}" ] && python3 "$WORKER_ASK_QUOTA_HELPER" "$tmpd/erros.txt" >&2 2>/dev/null

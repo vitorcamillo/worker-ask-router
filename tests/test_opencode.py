@@ -421,6 +421,40 @@ class OpencodeAskTests(unittest.TestCase):
         self.assertIsNotNone(reset, r.stderr)
         self.assertGreater(int(reset.group(1)), time.time())
 
+    def _go_plano(self):
+        return self.home / ".local/state/opencode-ask/go-plano.json"
+
+    def test_assinatura_encerrada_pula_os_go_nesta_e_na_proxima_chamada(self):
+        principal, gratis = "opencode-go/deepseek-v4.1-flash", "opencode/deepseek-v4.1-flash-free"
+        go = " ".join([principal, "opencode-go/gpt-6-luna", "opencode-go/claude-haiku-5-5",
+                       "opencode-go/mimo-v2.6-flash", "opencode-go/qwen3.8-flash", "opencode-go/beam-free"])
+        encerrada = {"FAKE_OC_QUOTA_MODELS": go, "FAKE_OC_QUOTA_MSG": self.ENCERRADA}
+        args = ["--cwd", str(self.home), "--mode", "plan", "task"]
+        r = self._run(args, env_extra=encerrada)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([m for m in self._logged() if m], [principal, gratis])
+        self.log.unlink()
+        r = self._run(args, env_extra=encerrada)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([m for m in self._logged() if m], [gratis])
+        # Prazo vencido e plano pago: volta ao Go e apaga a pausa.
+        self._go_plano().write_text('{"ate": %d}\n' % (time.time() - 1))
+        self.log.unlink()
+        self.assertEqual(self._run(args).returncode, 0)
+        self.assertEqual([m for m in self._logged() if m], [principal])
+        self.assertFalse(self._go_plano().exists())
+
+    def test_so_go_encerrado_sai_75_com_motivo_plano_e_retry_ignora_a_pausa(self):
+        modelo = "opencode-go/deepseek-v4.1-flash"
+        args = ["--cwd", str(self.home), "--mode", "plan", "--model", modelo, "task"]
+        encerrada = {"FAKE_OC_QUOTA_MODELS": modelo, "FAKE_OC_QUOTA_MSG": self.ENCERRADA}
+        for _ in range(2):
+            r = self._run(args, env_extra=encerrada)
+            self.assertEqual(r.returncode, 75, r.stderr)
+            self.assertIn("worker-ask-blocked-reason: plano", r.stderr.splitlines())
+        self.assertEqual(len([m for m in self._logged() if m]), 1)
+        self.assertEqual(self._run(args, env_extra={"OPENCODE_ASK_RETRY_PLANO": "1"}).returncode, 0)
+
     # Regressão 24/12: sem Go, o último modelo grátis recusava com este 400 e o roteador parava (rc 1).
     FORA_DO_GO = ("Model beam-free isn't included in OpenCode Go. "
                   "See the models it includes at https://opencode.ai/console/go.")

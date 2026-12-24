@@ -21,7 +21,7 @@ import time
 import uuid
 from pathlib import Path
 
-from quota_reset import MAX_RESET_SECONDS, MARKER, marker_reset
+from quota_reset import MAX_RESET_SECONDS, MARKER, PLAN_MARKER, marker_reset
 
 SCHEMA_VERSION = 1
 TTL_SECONDS = 60.0
@@ -737,7 +737,7 @@ def _cache_entry(key, value, now):
         return None
     if _valid_until(until, now) and until > now:
         entry = {"wrapper": key, "until": float(until), "reset_known": value.get("reset_known") is True}
-        if value.get("blocked_reason") in ("timeout", "quota"):
+        if value.get("blocked_reason") in ("timeout", "quota", "plano"):
             entry["blocked_reason"] = value["blocked_reason"]
     else:
         return None
@@ -1403,7 +1403,10 @@ def _safe_failure_marker(stderr_data):
     if any(line.startswith(b"opencode-ask: vagas ocupadas") for line in stderr_data.splitlines()):
         return b"admission_busy"
     reset = marker_reset(stderr_data)
-    return (MARKER + str(reset)).encode() if reset is not None else b""
+    if reset is None:
+        return b""
+    marker = (MARKER + str(reset)).encode()
+    return marker + b"\n" + PLAN_MARKER if PLAN_MARKER in lines else marker
 
 
 def run_wrapper(argv, cwd, prompt_bytes, timeout, isolated=False, paid=False):
@@ -2333,6 +2336,9 @@ def _main_impl(argv=None):
     if usar_tabela and table is None and (_state_dir() / availability.TABLE_NAME).exists():
         _err("aviso: tabela de disponibilidade vencida ou invalida; consultando cota na chamada "
              "(timer worker-ask-disponibilidade parado?)")
+    if args.retry_exhausted:
+        # O opencode-ask tambem ignora a pausa da assinatura Go encerrada.
+        os.environ["OPENCODE_ASK_RETRY_PLANO"] = "1"
     indisponiveis = []   # (nome, motivo, until ou None), para a mensagem final
 
     for name, orch in chain:
@@ -2347,8 +2353,11 @@ def _main_impl(argv=None):
                 if start_plan_free():
                     entry = None
             if entry and time.time() < entry["until"]:
-                _event("skip", f"{name}: skip (cooldown)", executor=name, reason="cooldown")
-                indisponiveis.append((name, "cooldown", entry["until"]))
+                plano = entry.get("blocked_reason") == "plano"
+                rotulo = "sem plano" if plano else "cooldown"
+                _event("skip", f"{name}: skip ({rotulo})", executor=name,
+                       reason="plano" if plano else "cooldown")
+                indisponiveis.append((name, rotulo, entry["until"]))
                 continue
         path = shutil.which(WRAPPER_BINARIES.get(name, name))
         if path is None:
@@ -2530,6 +2539,8 @@ def _main_impl(argv=None):
                 reset = query_reset(name, budget=max(0, deadline - time.monotonic()))
             if reset is not None:
                 quota_entry = {"wrapper": name, "until": reset, "reset_known": True}
+                if PLAN_MARKER in stderr_data.splitlines():
+                    quota_entry["blocked_reason"] = "plano"
             else:
                 # Sem reset conhecido: cooldown finito; destrava sozinho apos expirar.
                 quota_entry = {"wrapper": name, "until": time.time() + _unknown_reset_cooldown(),
@@ -2553,9 +2564,10 @@ def _main_impl(argv=None):
                 if snap_after != snap_before:
                     _err("aviso: arquivos autorizados alterados apos falha rc75; parando sem fallback")
                     sys.exit(1)
-            motivo_rc75 = "fila" if admission_busy else "cota"
+            sem_plano = quota_entry.get("blocked_reason") == "plano"
+            motivo_rc75 = "fila" if admission_busy else "plano" if sem_plano else "cota"
             _event("fallback", f"{name}: rc=75, fallback", executor=name, rc=75, reason=motivo_rc75)
-            indisponiveis.append((name, motivo_rc75,
+            indisponiveis.append((name, "sem plano" if sem_plano else motivo_rc75,
                                   None if admission_busy else quota_entry["until"]))
             if _LOG_FAILED:
                 _note_log_failure()

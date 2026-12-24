@@ -125,6 +125,8 @@ _diag="$(_salva_diag "$err")"; _diag_msg=""
 # "permission denied opening /repo/quota.py" e erro comum, nao rc75.
 _b='(^|[^[:alnum:]_./-])'; _e='([^[:alnum:]_./-]|$)'
 cota=0; grep -qiE "usage limit|rate limit|${_b}429${_e}|${_b}quota${_e}" "$err" && cota=1
+# Plano encerrado: so linhas de erro do CLI (o stderr tambem traz a transcricao de comandos).
+plano=0; grep -qiE "^(stream )?error:? .*(402 payment required|usage_not_included|upgrade to plus)" "$err" && { cota=1; plano=1; }
 # review: Sol fora do ar (modelo retirado/nao suportado, sobrecarga, timeout) tambem desce a
 # cadeia. Erro generico continua exit 1.
 sol_fora=0
@@ -133,7 +135,9 @@ if [ "$mode" = review ] && [ $cota -eq 0 ] && { [ $rc -eq 124 ] || grep -qiE "mo
 fi
 if [ $cota -eq 1 ] || [ $sol_fora -eq 1 ]; then
   if [ $cota -eq 1 ]; then
-    [ -n "${WORKER_ASK_QUOTA_HELPER:-}" ] && python3 "$WORKER_ASK_QUOTA_HELPER" "$err" >&2 2>/dev/null
+    if [ $plano -eq 1 ]; then
+      printf 'worker-ask-quota-reset: %s\nworker-ask-blocked-reason: plano\n' "$(( $(date +%s) + ${WORKER_ASK_PLAN_RETRY:-21600} ))" >&2
+    elif [ -n "${WORKER_ASK_QUOTA_HELPER:-}" ]; then python3 "$WORKER_ASK_QUOTA_HELPER" "$err" >&2 2>/dev/null; fi
     echo "codex-ask: cota nativa esgotada (exit $rc)$_diag_msg" >&2
   else
     echo "codex-ask: revisor ${args[1]} indisponivel (exit $rc, nao-cota)$_diag_msg" >&2

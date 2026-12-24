@@ -464,6 +464,11 @@ def test_cli_limited_invoke_failures_and_safe_classification(tmp_path):
     assert cli._classify_process_failure(
         1, "429 [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-10-26]"
     ).code == "quota"
+    # 1309 (Coding Plan vencido) e 1113 (sem saldo) também chegam como 429: plano encerrado.
+    for codigo in ("1309", "1113"):
+        vencido = cli._classify_process_failure(1, f"429 [{codigo}][Your GLM Coding Plan package has expired]")
+        assert vencido.code == "quota" and vencido.plan_ended is True
+        assert vencido.reset_at > time.time() + 5 * 3600
     assert cli._classify_process_failure(1, "HTTP 429").code == "rate_limit"
     assert cli._classify_process_failure(-signal.SIGTERM, "").code == "terminated"
     assert cli._classify_process_failure(2, "other").code == "cli_failed"

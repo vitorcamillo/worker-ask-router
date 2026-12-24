@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -25,6 +26,7 @@ prompt=Path(args[args.index('--prompt-file')+1]).read_text()
 Path(os.environ['FAKE_LOG']).write_text(json.dumps({'argv':args,'prompt':prompt}))
 mode=os.environ.get('FAKE_MODE','ok')
 if mode=='quota': print('weekly usage limit reached',file=sys.stderr);raise SystemExit(1)
+if mode=='billing': print('run ended with Failed: API error 402: Billing verification failed. (billing_error)',file=sys.stderr);raise SystemExit(1)
 if mode=='error': print('synthetic failure',file=sys.stderr);raise SystemExit(1)
 if mode!='empty': print(json.dumps({'payload_type':'run.terminal.completed','payload':{'text':prompt}}))
 ''')
@@ -58,6 +60,18 @@ def test_muse_modes_deny_shell_and_preserve_prompt(muse, mode, readonly, tmp_pat
 def test_muse_errors_do_not_succeed(muse, mode, code):
     run, _log, _home = muse
     assert run("task", mode=mode).returncode == code
+
+
+def test_muse_sem_pagamento_sai_75_com_motivo_plano(muse):
+    """Regressão 24/12: cobrança pendente (402) saía 1 e parava a cadeia inteira."""
+    run, _log, _home = muse
+    r = run("task", mode="billing")
+    assert r.returncode == 75
+    linhas = r.stderr.splitlines()
+    assert "worker-ask-blocked-reason: plano" in linhas
+    ate = next(int(x.split()[1]) for x in linhas if x.startswith("worker-ask-quota-reset: "))
+    assert ate > time.time() + 5 * 3600
+    assert "worker-ask-blocked-reason" not in run("task", mode="quota").stderr
 
 
 def test_muse_spec_and_invalid_options(muse, tmp_path):

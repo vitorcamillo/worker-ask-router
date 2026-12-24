@@ -402,7 +402,8 @@ def describe(table, cache, now=None):
         quota = None if cooldown is not None else blocked_until(table, name, now)
         probe = slots(name)
         if cooldown is not None:
-            reason, available = "cooldown", False
+            plano = cache[name].get("blocked_reason") == "plano"
+            reason, available = "plano" if plano else "cooldown", False
         elif quota is not None:
             reason, available = "cota", False
         elif isinstance(probe, dict) and not probe.get("free"):

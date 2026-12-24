@@ -41,6 +41,10 @@ _LAUNCHER_INCOMPATIBLE_MESSAGE = "launcher de autenticacao incompativel com o bu
 # com rc 1 sem casar RATE_RE; é limite temporário, não falha do CLI.
 _START_BUSY_RE = re.compile(r"concurrency\s+limit|Start Plan is busy|model_rate_limited", re.I)
 QUOTA_RETRY_DEFAULT_SECONDS = 3600
+# Z.ai: 1309 = GLM Coding Plan vencido; 1113 = sem saldo nem pacote. Vêm com HTTP 429, mas só
+# voltam depois de pagar (docs.z.ai/api-reference/api-code).
+_PLAN_ENDED_RE = re.compile(r"\[(?:1309|1113)\]")
+PLAN_RETRY_SECONDS = 6 * 3600
 # Limite de concorrência do Start é transitório: insiste no Start. Esgotado,
 # sai com exit 75 (o roteador segue a cadeia); o plano pago só entra na mesma
 # chamada com ZCODE_WORKER_ALLOW_PAID (degrau zcode-pago, último recurso).
@@ -285,6 +289,11 @@ def _classify_process_failure(returncode: int, stderr: str) -> features.FeatureE
     # quota (exit 75); a mensagem é estática e o stderr não é devolvido.
     if returncode == 1 and _LAUNCHER_INCOMPATIBLE_RE.fullmatch(stderr or ""):
         return features.FeatureError(_LAUNCHER_INCOMPATIBLE_MESSAGE, "launcher_incompatible")
+    if _PLAN_ENDED_RE.search(stderr or ""):
+        error = features.FeatureError("plano do ZCode vencido ou sem saldo", "quota")
+        error.reset_at = time.time() + PLAN_RETRY_SECONDS
+        error.plan_ended = True
+        return error
     if base.QUOTA_RE.search(stderr or ""):
         error = features.FeatureError("cota do ZCode esgotada", "quota")
         error.reset_at = _quota_reset_from_stderr(stderr)
@@ -921,9 +930,9 @@ def _probe_start_plan(args, *, db_path=None, runner=None, total_deadline=None):
     return payload, effective
 
 
-def _quota_retry_after(args, now=None) -> float:
+def _quota_retry_after(args, now=None, default_seconds=QUOTA_RETRY_DEFAULT_SECONDS) -> float:
     now_value = time.time() if now is None else float(now)
-    default = now_value + QUOTA_RETRY_DEFAULT_SECONDS
+    default = now_value + default_seconds
     try:
         coming = features.start_plan_next_available(getattr(args, "model", None))
     except Exception:
@@ -1198,7 +1207,12 @@ def run_task(args: SimpleNamespace, task: str, *, db_path=None, runner=None, eve
             if normalized_args is None:
                 retry_after = time.time() + QUOTA_RETRY_DEFAULT_SECONDS
             else:
-                retry_after = _quota_retry_after(normalized_args)
+                plan_ended = getattr(error, "plan_ended", False)
+                retry_after = _quota_retry_after(
+                    normalized_args, default_seconds=PLAN_RETRY_SECONDS if plan_ended else QUOTA_RETRY_DEFAULT_SECONDS
+                )
+                if plan_ended:
+                    result["blockedReason"] = "plano"
             result["retryAfter"] = round(float(retry_after), 0)
         return result, code
 
@@ -1461,6 +1475,8 @@ def main(argv=None, core=None) -> int:
             retry_after = result.get("retryAfter")
             if retry_after is not None:
                 sys.stderr.write(f"worker-ask-quota-reset: {int(retry_after)}\n")
+                if result.get("blockedReason") == "plano":
+                    sys.stderr.write("worker-ask-blocked-reason: plano\n")
                 sys.stderr.flush()
         return code
     except features.FeatureError as error:

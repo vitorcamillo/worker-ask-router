@@ -20,7 +20,8 @@ FAKE_SCRIPT = r'''
 import json, os, sys, time, subprocess
 
 name = os.path.basename(sys.argv[0])
-record = {"name": name, "argv": sys.argv[1:], "stdin": ""}
+record = {"name": name, "argv": sys.argv[1:], "stdin": "",
+          "retry_plano": os.environ.get("OPENCODE_ASK_RETRY_PLANO")}
 try:
     record["stdin"] = sys.stdin.read()
 except Exception as e:
@@ -549,6 +550,41 @@ def test_given_no_leak_75_output(fake_env):
         capture_output=True, env=env, timeout=30,
     )
     assert b"SECRET" not in r.stdout
+
+
+def test_plano_encerrado_e_pulado_na_chamada_seguinte(fake_env):
+    """Wrapper sem plano (75 + motivo) desce a cadeia, fica marcado e nao e chamado de novo."""
+    log = fake_env["tmp"] / "calls.jsonl"
+    ate = int(time.time()) + 6 * 3600
+    env = {"FAKE_LOG": str(log), "FAKE_RC_ZCODE_WORKER": "75",
+           "FAKE_STDERR": f"segredo\nworker-ask-quota-reset: {ate}\nworker-ask-blocked-reason: plano\n"}
+    args = ["--mode", "plan", "tarefa"]
+    r = run_cli(fake_env, args, env)
+    assert r.returncode == 0 and b"segredo" not in r.stderr
+    entrada = wr.load_cache()["zcode-worker"]
+    assert entrada["blocked_reason"] == "plano" and entrada["until"] == ate
+    log.unlink()
+    r = run_cli(fake_env, args, env)
+    assert r.returncode == 0 and b"zcode-worker: skip (sem plano)" in r.stderr
+    assert "zcode-worker" not in [json.loads(x)["name"] for x in log.read_text().splitlines()]
+
+
+def test_plano_todos_parados_diz_o_motivo_e_retry_exhausted_testa_de_novo(fake_env):
+    log = fake_env["tmp"] / "calls.jsonl"
+    env = {"FAKE_LOG": str(log), "FAKE_RC": "75", "OPENCODE_ASK_RETRY_PLANO": "",
+           "FAKE_STDERR": f"worker-ask-quota-reset: {int(time.time()) + 900}\nworker-ask-blocked-reason: plano\n"}
+    r = run_cli(fake_env, ["--mode", "plan", "tarefa"], env)
+    assert r.returncode == 75 and b"zcode-worker sem plano ate" in r.stderr
+    motivos = [t["reason"] for t in wr_runs(fake_env)[-1]["attempts"] if t.get("event") == "fallback"]
+    assert motivos and set(motivos) == {"plano"}
+    log.unlink()
+    r = run_cli(fake_env, ["--mode", "plan", "--retry-exhausted", "tarefa"], {**env, "FAKE_RC": "0"})
+    chamada = json.loads(log.read_text().splitlines()[0])
+    assert r.returncode == 0 and chamada["name"] == "zcode-worker" and chamada["retry_plano"] == "1"
+
+
+def wr_runs(fake_env):
+    return [json.loads(x) for x in (fake_env["state"] / "worker-ask" / "runs.jsonl").read_text().splitlines()]
 
 
 def test_given_build_argv_unit():

@@ -248,12 +248,16 @@ def test_describe_precedencia(monkeypatch):
 
     monkeypatch.setattr(av, "slots", fake_slots)
     cache = {"zcode-worker": {"until": now + 900, "blocked_reason": "rate"}}
+    plano = {"muse-ask": {"until": now + 900, "blocked_reason": "plano"}}
+    assert av.describe(table, plano, now=now)["muse-ask"]["reason"] == "plano"
+    assert av.describe(table, plano, now=now)["muse-ask"]["available"] is False
     status = av.describe(table, cache, now=now)
     assert status["zcode-worker"]["reason"] == "cooldown"  # cache vence a tabela
     assert status["zcode-worker"]["until"] == now + 900
     assert status["muse-ask"]["reason"] == "cota"  # cota vence ocupado
     assert status["muse-ask"]["until"] == now + 600
     assert status["opencode-ask"]["reason"] == "ocupado"
+    assert not any(status[n]["available"] for n in ("zcode-worker", "muse-ask", "opencode-ask"))
     assert status["codex-ask"]["reason"] == "ok"
     assert status["codex-ask"]["available"] is True
     assert status["claude-ask"]["reason"] == "ok"

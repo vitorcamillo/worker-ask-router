@@ -119,6 +119,7 @@ Detalhes completos em [docs/operacao.md](docs/operacao.md):
 
 - Os CLIs de cada provedor e suas contas são dependências externas; o repositório não provisiona login, modelos nem serviços.
 - Sem isolamento, a lista de arquivos autorizados é verificação de estado, não sandbox: um worker com shell ainda consegue escrever fora por caminho absoluto.
+- Plano encerrado ou não pago é um motivo próprio: o executor sai 75 com `worker-ask-blocked-reason: plano`, fica fora da cadeia por 6 h (`WORKER_ASK_PLAN_RETRY`, em segundos, nos wrappers `*-ask`) e é testado de novo sozinho; depois de pagar, `--retry-exhausted` testa na hora. Com a assinatura OpenCode Go encerrada, só os modelos `opencode-go/*` são pulados.
 - Timeout (saída 124) não é cota: abre o circuito do executor por 300 segundos e, em escrita, a chamada atual para para preservar possíveis alterações parciais.
 - O `runs.jsonl` guarda só métricas (executor, duração, tentativas, hash da spec, arquivos alterados); nunca prompt, spec, stdout ou stderr. Credenciais, sessões, bancos, caches e relatórios gerados não entram no Git.
 - Cada tentativa executa os CLIs dos provedores com suas contas; o modo completo do `ask-doctor` faz chamadas reais.
