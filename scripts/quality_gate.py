@@ -298,14 +298,27 @@ def _agora() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# Em `://host:80;--password1=X`, o que vem depois de `:` é uma porta, não a senha da URL.
+_OPCAO_NA_URL = r"""(?=[^@\s'"]{0,512}(?<![;,&])--[\w.+/-]{0,128}(?i:password)[123][:=])"""
+_URL_CREDENCIAL = (
+    r"""://[^:/@\s'"]*:(?!\d{1,5}[;,&]--[\w.+/-]*(?i:password)[123]\s*[:=])"""
+    r"""(?P<valor>[^/\s'"]+|"""
+    r"""(?:(?!\d{1,5}/)|""" + _OPCAO_NA_URL + r""")(?=.{1,4096}@)[^@\s'"]{1,4096})@""",
+    r"""://(?![^:/@\s'"]*[;,&]--[\w.+/-]*(?i:password)[123]\s*[:=])"""
+    r"""(?P<valor>[^:/@\s'"]{20,}|""" + _OPCAO_NA_URL + r"""[^:/@\s'"]+)@""",
+)
+# Em opções numeradas, //, &, ; e vírgula podem fazer parte da senha; o campo vizinho é preservado.
+_SENHA_NUMERADA = re.compile(
+    r"""(?i)(?<![\w.+/-])(--[\w.+/-]*password[123]\s*[:=]\s*)"""
+    r"""[^\s"']+?(?=$|[\s"']|[&,;][\w.+/-]+\s*[:=]\s*(?:["']|\[REDACTED\](?=$|[\s"'&,;])))"""
+)
+
+
 def _redigir(texto: str, limite: int = 2000) -> str:
-    # Preserve o campo adjacente com valor entre aspas, sem cortar a senha em pontuação interna.
-    texto = re.sub(
-        r"""(?i)(?<![\w.+/-])(--[\w.+/-]*password[123]\s*[:=]\s*)"""
-        r"""[^\s"']+?(?=$|[\s"']|[&,;][\w.+/-]+\s*[:=]\s*["'])""",
-        r"\1[REDACTED]", texto,
-    )
-    texto = re.sub(r"""(://[^:/@\s'"]*:)[^/\s'"]+@""", r"\1[REDACTED]@", texto)
+    # URLs antes da opção numerada, que consumiria o @host; de novo no fim, para o que sobrar.
+    for padrao in _URL_CREDENCIAL:
+        texto = re.sub(padrao, lambda m: m[0][:m.start("valor") - m.start()] + "[REDACTED]@", texto)
+    texto = _SENHA_NUMERADA.sub(r"\1[REDACTED]", texto)
     texto = _mascarar_texto(texto, {}, saida=True)
     texto = _SEGREDO.sub(r"\1=[REDACTED]", texto)
     texto = re.sub(r"\b(?:sk|ghp|github_pat)_[A-Za-z0-9_\-]{12,}\b", "[REDACTED]", texto)
@@ -313,6 +326,7 @@ def _redigir(texto: str, limite: int = 2000) -> str:
     texto = re.sub(
         r"\b(?:xox[bpars]|xapp|AKIA|ASIA)[A-Za-z0-9\-_]{10,}\b", "[REDACTED]", texto
     )
+    texto = _SENHA_NUMERADA.sub(r"\1[REDACTED]", texto)
     return texto[-limite:]
 
 
@@ -611,8 +625,7 @@ def _mascarar_texto(texto, trocas, saida=False):
 
     # Cada padrão começa em ponto fixo ou início de palavra: sem isso o custo é quadrático.
     for padrao in (
-        r"""://[^:/@\s'"]*:(?P<valor>[^/\s'"]+|(?!\d{1,5}/)(?=.{1,4096}@)[^@\s'"]{1,4096})@""",
-        r"""://(?P<valor>[^:/@\s'"]{20,})@""",
+        *_URL_CREDENCIAL,
         r"""(?i)(?:authorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token|digest|apikey)\s+)?|\bbearer\s+)(?P<valor>[^\s'";,]+)""",
         r"""(?i)(?P<cookie>cookie)["']?\s*:\s*["']?(?P<valor>[^\r\n"']+)""",
         r"""(?<![\w.+/-])(?P<nome>[\w.+/-]*(?i:pass|passwords?[123]?|passwd|passphrase|senha|secret|token|cookie|credentials?|key|pwd))"""
