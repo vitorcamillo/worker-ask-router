@@ -164,13 +164,15 @@ if behavior == "fail_plano_codex":
 textos_plano = {
     "fail_plano_codex_plus": "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.",
     "fail_plano_codex_creditos": "Your workspace is out of credits. Add credits to continue.",
+    "fail_plano_codex_teto": "You hit your spend cap set in your workspace. Increase your spend cap to continue.",
     "fail_plano_codex_quota": "Quota exceeded. Check your plan and billing details.",
 }
 if behavior in textos_plano:
     print("ERROR: " + textos_plano[behavior], file=sys.stderr)
     sys.exit(1)
 if behavior == "fail_limite_codex":
-    print("ERROR: You've hit your usage limit. Try again at 3:00 PM.", file=sys.stderr)
+    print("ERROR: You've hit your usage limit. Upgrade to Plus to continue using Codex "
+          "(https://chatgpt.com/explore/plus), or try again at 3:00 PM.", file=sys.stderr)
     sys.exit(1)
 if behavior == "fail_plano_transcricao":
     print("exec: rg 'upgrade to plus|402 Payment Required' docs/", file=sys.stderr)
@@ -693,6 +695,7 @@ class CodexAskContratoTest(WrapperTestBase):
                                         ("codex-ask", "fail_plano_codex_plus", "write", 75),
                                         ("codex-ask", "fail_plano_codex_creditos", "write", 75),
                                         ("codex-ask", "fail_plano_codex_quota", "write", 75),
+                                        ("codex-ask", "fail_plano_codex_teto", "write", 75),
                                         ("codex-ask", "fail_plano_transcricao", "write", 1)):
             with self.subTest(stub=stub):
                 chave = "STUB_BEHAVIOR_" + wrapper.split("-")[0].upper()
