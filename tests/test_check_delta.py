@@ -135,6 +135,17 @@ def test_gate_oculta_senha_curl_agrupada(opcao):
     assert publico == ["curl", opcao + "usuario:" + gate._MASCARA]
 
 
+@pytest.mark.parametrize("opcao,valor,prefixo", [
+    ("--cookie", "--user=FICTICIO", ""),
+    ("--user", "--id=abc:FICTICIO", "--id=abc:"),
+    ("--proxy-user", "--id=abc:FICTICIO", "--id=abc:"),
+])
+def test_gate_curl_argumento_obrigatorio_parece_opcao(opcao, valor, prefixo):
+    gate = _quality_gate()
+    publico = gate._argv_publico(["curl", opcao, valor, "--silent"], {})
+    assert publico == ["curl", opcao, prefixo + gate._MASCARA, "--silent"]
+
+
 @pytest.mark.parametrize("arg", [
     "-dusername=joao&password=FICTICIO&next=http://x",
     "-buid=FICTICIO; exp=12:30",

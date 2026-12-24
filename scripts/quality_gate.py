@@ -741,6 +741,10 @@ def _mascarar_argv(argv, trocas):
                 posicao = True
         elif programa in {"bash", "sh", "zsh"} and re.fullmatch(r"-[a-zA-Z]*c", arg):
             espera = "shell"
+        elif programa == "curl" and arg == "--cookie":
+            espera = "curl_cookie"
+        elif programa == "curl" and arg in ("--user", "--proxy-user"):
+            espera = "curl_usuario"
         elif aceita_usuario and nome in ("--user", "--proxy-user", "--auth"):
             if igual:
                 novo = nome + "=" + _usuario(valor, trocas, programa)
