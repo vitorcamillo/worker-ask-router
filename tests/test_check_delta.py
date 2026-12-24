@@ -153,6 +153,14 @@ def test_gate_url_com_senha_numerada_adjacente(separador):
     assert saida == f"https://u:{gate._MASCARA}"
 
 
+@pytest.mark.parametrize("aspa", ["'", '"'])
+@pytest.mark.parametrize("senha", ["parte{0}!RESTO", "parte{0}{0}RESTO", "{0}!RESTO", "parte!{0}RESTO"])
+def test_gate_url_com_aspa_interna(aspa, senha):
+    gate = _quality_gate()
+    saida = gate._redigir(f"https://u:abc@host;--password1={senha.format(aspa)}@site")
+    assert saida == f"https://u:{gate._MASCARA}"
+
+
 def test_gate_curl_senha_codificada_na_saida():
     gate = _quality_gate()
     trocas = {}

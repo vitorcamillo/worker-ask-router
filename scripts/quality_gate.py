@@ -300,12 +300,11 @@ def _agora() -> str:
 
 def _mascarar_url_ambigua(texto, trocas, aspas=False):
     """Em `://a:1&--password1=b@c` não se sabe o que é porta, senha ou host: oculta tudo após `://a:`."""
-    def substituir(m):
-        url = m[1]
+    def substituir(url):
         nomes = re.finditer(r"(?i)(?<![\w.+/-])[\w.+/-]*password[123][:=]", url)
         opcoes = [(url.index("--", n.start()), n.end()) for n in nomes if "--" in n[0]]
         if not opcoes or "@" not in url[opcoes[0][1]:]:
-            return m[0]
+            return "://" + url
         usuario = re.match(r"[^:/@]*:", url[:opcoes[0][0]])
         inicio = usuario.end() if usuario else 0
         # '?' e '#' podem iniciar campos ou fazer parte da senha.
@@ -323,9 +322,21 @@ def _mascarar_url_ambigua(texto, trocas, aspas=False):
                     _registrar(valor, trocas)
         return "://" + url[:inicio] + _MASCARA
 
-    # Aspa entre letras pode ser parte da senha (`b'c@d`) ou o fim de uma string de código.
-    interna = r"""|(?<=[\w\]])['"](?=\w)""" if aspas else ""
-    return re.sub(rf"""://((?:[^\s'"]{interna})+)""", substituir, texto)
+    if not aspas:
+        return re.sub(r"""://([^\s'"]+)""", lambda m: substituir(m[1]), texto)
+
+    # Valor entre aspas logo após a opção vai até a aspa que fecha, mesmo com espaços.
+    citado = r"""(?i:password)[123][:=](?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|'[^'\n]*')"""
+
+    def mascarar_trecho(m):
+        # A aspa pode integrar a senha: oculta até o espaço, menos a aspa e a pontuação que fecham o trecho.
+        url = m[1]
+        corpo = url.rstrip(")]},;")
+        fim = len(corpo) - 1 if corpo[-1:] in ("'", '"') else len(url)
+        fim = max([fim] + [v.end() for v in re.finditer(citado, url)])
+        return substituir(url[:fim]) + url[fim:]
+
+    return re.sub(rf"://((?:{citado}|\S)+)", mascarar_trecho, texto)
 
 
 # Em opções numeradas, //, &, ; e vírgula podem fazer parte da senha; o campo vizinho é preservado.
@@ -699,7 +710,7 @@ def _mascarar_shell(texto, trocas):
         # O & da URL com opção numerada não separa comandos; separada, ela mostraria parte da senha.
         texto = re.sub(
             r"""://[^\s'"]+""", lambda m: _SENHA_NUMERADA.sub(r"\1[REDACTED]", m[0]),
-            _mascarar_url_ambigua(texto, trocas),
+            _mascarar_url_ambigua(texto, trocas, aspas=True),
         )
     fim = 0
     for m in _PALAVRA.finditer(texto):
