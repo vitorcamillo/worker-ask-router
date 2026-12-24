@@ -421,6 +421,23 @@ class OpencodeAskTests(unittest.TestCase):
         self.assertIsNotNone(reset, r.stderr)
         self.assertGreater(int(reset.group(1)), time.time())
 
+    # Regressão 24/12: sem Go, o último modelo grátis recusava com este 400 e o roteador parava (rc 1).
+    FORA_DO_GO = ("Model beam-free isn't included in OpenCode Go. "
+                  "See the models it includes at https://opencode.ai/console/go.")
+
+    def test_modelo_fora_do_go_desce_para_o_proximo(self):
+        r = self._run(["--cwd", str(self.home), "--mode", "plan", "task"],
+                      env_extra={"FAKE_OC_QUOTA_MODELS": "opencode-go/deepseek-v4.1-flash",
+                                 "FAKE_OC_QUOTA_MSG": self.FORA_DO_GO})
+        self.assertEqual(r.returncode, 0, (r.returncode, r.stderr))
+
+    def test_modelo_fora_do_go_sem_alternativa_sai_75(self):
+        modelo = "opencode-go/beam-free"
+        r = self._run(["--cwd", str(self.home), "--mode", "plan", "--model", modelo, "task"],
+                      env_extra={"FAKE_OC_QUOTA_MODELS": modelo, "FAKE_OC_QUOTA_MSG": self.FORA_DO_GO})
+        self.assertEqual(r.returncode, 75, (r.returncode, r.stderr))
+        self.assertIn("worker-ask-quota-reset:", r.stderr)
+
     def test_common_failure_not_fallback(self):
         env_extra = {"FAKE_OC_GENERIC_FAIL": "1"}
         r = self._run(["--cwd", str(self.home), "--mode", "plan", "task"], env_extra=env_extra)
