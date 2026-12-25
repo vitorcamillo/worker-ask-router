@@ -117,11 +117,12 @@ def main(argv: list[str] | None = None) -> int:
                     try:
                         saida, erros = proc.communicate(timeout=args.timeout)
                     except subprocess.TimeoutExpired:
+                        return None
+                    finally:
                         try:
                             os.killpg(proc.pid, signal.SIGKILL)
                         except ProcessLookupError:
                             pass
-                        return None
                     return subprocess.CompletedProcess(comando, proc.returncode, saida, erros)
 
         try:
