@@ -3,6 +3,14 @@
 
 O plano usa argv (nunca shell=True) para que o agente possa registrar comandos
 reproduzíveis sem transformar saída do modelo em código executável.
+
+Credenciais viram `[REDACTED]` no relatório. Limites conhecidos e aceitos:
+- senha com menos de 8 caracteres colada a outra palavra da saída continua visível, salvo em `-pX`: ocultar a senha
+  `test` apagaria parte de `test_login.py`. Num argumento de comando, com 4 ou mais, o argumento inteiro é ocultado;
+- palavra de resultado (`PASS`, `ok`, `true`) ou número com menos de 6 dígitos, visto só na saída e fora de URL ou de
+  opção `--`, não é ocultado nos outros comandos (`test_token: ok`);
+- senha de várias palavras sem aspas, ou com aspas que não fecham, só tem a primeira palavra reconhecida com certeza
+  (`password: MEIO FIM`).
 """
 
 from __future__ import annotations
@@ -657,10 +665,30 @@ def _ocultar(texto, trocas):
     if not trocas:
         return texto
     padrao = "|".join(
-        re.escape(chave) if len(chave) >= 8 else rf"(?<!\w){re.escape(chave)}(?!\w)"
+        # `-pAbc123` é a única forma colada que não se confunde com texto comum.
+        re.escape(chave) if len(chave) >= 8 else rf"(?:(?<!\w)|(?<=(?<![\w-])-[pP])){re.escape(chave)}(?!\w)"
         for chave in sorted(trocas, key=len, reverse=True)
     )
     return re.sub(padrao, lambda m: trocas[m[0]], texto)
+
+
+def _ocultar_argumento(arg, trocas):
+    """Senha curta colada (`-pAbc123`) oculta o argumento inteiro; na saída, isso apagaria palavras comuns."""
+    publico = _ocultar(arg, trocas)
+    resto = publico.replace(_MASCARA, "\0")
+    return _MASCARA if any(4 <= len(chave) < 8 and chave in resto for chave in trocas) else publico
+
+
+_RESULTADO = re.compile(r"(?i)\W*(?:pass(?:ed)?|fail(?:ed)?|errors?|skipped|ok|true|false|none|null|\d{1,5})\W*")
+
+
+def _coletar_segredos(texto, segredos):
+    """Filtra resultados só quando a origem do valor é ambígua."""
+    ambiguos = {}
+    _mascarar_texto(texto, segredos, saida=True, ambiguos=ambiguos)
+    for chave, troca in ambiguos.items():
+        if not _RESULTADO.fullmatch(chave):
+            segredos.setdefault(chave, troca)
 
 
 def _chave_sensivel(nome, valor=""):
@@ -680,7 +708,7 @@ def _chave_sensivel(nome, valor=""):
 _PASS_TESTE = re.compile(r"(?:[ \t]*--- )?PASS:[ \t]+")
 
 
-def _mascarar_texto(texto, trocas, saida=False):
+def _mascarar_texto(texto, trocas, saida=False, ambiguos=None):
     if _tem_url_ambigua(texto):
         _registrar_url_ambigua(texto, trocas)
 
@@ -691,9 +719,9 @@ def _mascarar_texto(texto, trocas, saida=False):
             "nome" in grupos and not _chave_sensivel(m["nome"], valor)
         ):
             return m[0]
+        anterior = m.string[m.start() - 1] if m.start() else " "
         # Na saída de teste, "PASS: TestX" e "pass=12" são resultado, não senha.
         if saida and grupos.get("nome", "").lower() == "pass" and not m["aspas"]:
-            anterior = m.string[m.start() - 1] if m.start() else " "
             if valor.isdecimal() and (anterior.isspace() or anterior in "(["):
                 return m[0]
             if (anterior, valor[-1:]) in {("(", ")"), ("[", "]")} and valor[:-1].isdecimal():
@@ -701,7 +729,20 @@ def _mascarar_texto(texto, trocas, saida=False):
             inicio_linha = m.string.rfind("\n", 0, m.start()) + 1
             if _PASS_TESTE.fullmatch(m.string, inicio_linha, m.start("valor")):
                 return m[0]
-        _registrar(valor, trocas)
+        # Só a origem desta captura pode confirmar uma credencial.
+        # Os padrões de Authorization e Cookie começam depois do "--".
+        explicita = (
+            m[0].startswith("://") or anterior in "?&"
+            or (grupos.get("aspas") and not _RESULTADO.fullmatch(valor))
+            or grupos.get("nome", "").startswith("--")
+            or ("nome" not in grupos and m.string.endswith("--", 0, m.start()))
+        )
+        destino = trocas if explicita or ambiguos is None else ambiguos
+        _registrar(valor, destino)
+        if saida and grupos.get("aspas"):
+            for palavra in valor.split():
+                if len(palavra) >= 4:
+                    _registrar(palavra, destino)
         inicio = m.start("valor") - m.start()
         return m[0][:inicio] + _MASCARA + m[0][inicio + len(valor):]
 
@@ -965,7 +1006,7 @@ def _mascarar_argv(argv, trocas):
 
 
 def _argv_publico(argv, trocas):
-    publico = [_ocultar(item, trocas) for item in _mascarar_argv(argv, trocas)]
+    publico = [_ocultar_argumento(item, trocas) for item in _mascarar_argv(argv, trocas)]
     # A senha da URL ambígua pode se repetir em outro argumento: nenhum deles é seguro.
     return [_MASCARA] if any(map(_tem_url_ambigua, argv)) else publico
 
@@ -1050,7 +1091,7 @@ def _executar_comando(command: list[str], root: Path, timeout: float, trocas=Non
         if segredos_saida is not None:
             for texto in (stdout, stderr):
                 if texto:
-                    _mascarar_texto(texto, segredos_saida, saida=True)
+                    _coletar_segredos(texto, segredos_saida)
     if "error" in base:
         base["error"] = _ocultar(base["error"], trocas)
     base["duration_s"] = round(time.monotonic() - inicio, 3)
@@ -1135,12 +1176,12 @@ def executar_plano(
                 )
     relatorio["finished_at"] = _agora()
     # A credencial pode surgir depois de um comando que já imprimiu a senha.
-    def ocultar_saidas(valor):
+    def ocultar_saidas(valor, ocultar=_ocultar):
         if isinstance(valor, dict):
-            return {k: ocultar_saidas(v) for k, v in valor.items()}
+            return {k: ocultar_saidas(v, ocultar) for k, v in valor.items()}
         if isinstance(valor, list):
-            return [ocultar_saidas(v) for v in valor]
-        return _ocultar(valor, segredos_saida) if isinstance(valor, str) else valor
+            return [ocultar_saidas(v, ocultar) for v in valor]
+        return ocultar(valor, segredos_saida) if isinstance(valor, str) else valor
 
     # Senha comum (`postgres`) não pode estragar o caminho de um arquivo que existe:
     # sem ele, um relatório válido seria reprovado por falta de evidência.
@@ -1158,7 +1199,8 @@ def executar_plano(
         for check in relatorio["checks"].values():
             for campo in ("commands", "reason"):
                 if campo in check:
-                    check[campo] = ocultar_saidas(check[campo])
+                    ocultar = _ocultar_argumento if campo == "commands" else _ocultar
+                    check[campo] = ocultar_saidas(check[campo], ocultar)
             if isinstance(check.get("evidence"), list):
                 check["evidence"] = [ocultar_evidencia(check, item) for item in check["evidence"]]
             elif "evidence" in check:
@@ -1166,7 +1208,8 @@ def executar_plano(
             for resultado in check["command_results"]:
                 for campo in ("argv", "stdout", "stderr", "error"):
                     if campo in resultado:
-                        resultado[campo] = ocultar_saidas(resultado[campo])
+                        ocultar = _ocultar_argumento if campo == "argv" else _ocultar
+                        resultado[campo] = ocultar_saidas(resultado[campo], ocultar)
     return relatorio
 
 

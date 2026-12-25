@@ -491,3 +491,42 @@ def test_funcao_inexistente_sai_2(tmp_path):
     )
     assert resultado.returncode == 2
     assert "não encontrada" in resultado.stderr
+
+
+def _gate_saidas(tmp_path, textos, canal, args=()):
+    gate = _quality_gate()
+    plano = gate.novo_plano(tmp_path)
+    comandos = []
+    for i, texto in enumerate(textos):
+        (tmp_path / f"s{i}").write_text(texto)
+        comandos.append([sys.executable, "-c", f"import sys;sys.{canal}.write(open('s{i}').read())", *args])
+    plano["checks"]["unit"]["commands"] = comandos
+    unit = gate.executar_plano(plano)["checks"]["unit"]
+    assert unit["status"] == "PASS"
+    assert unit["commands"] == [item["argv"] for item in unit["command_results"]]
+    return unit["command_results"]
+
+
+@pytest.mark.parametrize("canal", ["stdout", "stderr"])
+def test_gate_senha_curta_colada_some_e_texto_comum_fica(tmp_path, canal):
+    texto = "tests/test_login.py unittest [REDACTED] -ptest"
+    args = ["-ptest", "xtest9", "src/login.py"]
+    resultados = _gate_saidas(tmp_path, [texto, "postgres://ana:test@h/db", texto], canal, args)
+    for item in (resultados[0], resultados[2]):
+        assert item["argv"][3:] == ["-p[REDACTED]", "[REDACTED]", "src/login.py"]
+        assert item[canal] == "tests/test_login.py unittest [REDACTED] -p[REDACTED]"
+
+
+@pytest.mark.parametrize("canal", ["stdout", "stderr"])
+@pytest.mark.parametrize("linha", ["test_reset_password: PASS", "test_token: ok", "password: 12345", 'test_password="PASS"'])
+def test_gate_resultado_de_teste_nao_vira_senha(tmp_path, canal, linha):
+    texto = "3 PASS, ok, 12345"
+    resultados = _gate_saidas(tmp_path, [texto, linha, texto], canal)
+    assert resultados[0][canal] == resultados[2][canal] == texto
+
+
+@pytest.mark.parametrize("canal", ["stdout", "stderr"])
+@pytest.mark.parametrize("linha", ["postgres://ana:true@h/db", "--password1=true", '--password="alpha true"'])
+def test_gate_palavra_de_resultado_em_credencial_some(tmp_path, canal, linha):
+    resultados = _gate_saidas(tmp_path, ["valor true", linha, "valor true"], canal)
+    assert resultados[0][canal] == resultados[2][canal] == "valor [REDACTED]"
