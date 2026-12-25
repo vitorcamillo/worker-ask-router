@@ -658,13 +658,19 @@ def _registrar(valor, trocas, *, cookie=False, set_cookie=False):
     atributos = set_cookie or any(
         campo.strip().lower() in {"secure", "httponly", "partitioned"} for campo in campos[1:]
     )
-    variantes = [
-        parte for i, campo in enumerate(campos)
-        if not atributos or not i or campo.partition("=")[0].strip().lower() not in {
+    variantes = []
+    for i, campo in enumerate(campos):
+        nome, _, conteudo = campo.partition("=")
+        if atributos and i and nome.strip().lower() in {
             "path", "domain", "expires", "max-age", "samesite", "priority",
-        }
-        for parte in re.findall(r"=([^;&,\s]+)", campo)
-    ]
+        }:
+            continue
+        if cookie:
+            conteudo = conteudo.strip()
+            if conteudo and _MASCARA not in conteudo:
+                trocas.setdefault(conteudo, _MASCARA)
+        else:
+            variantes.extend(re.findall(r"=([^;&,\s]+)", campo))
     if _MASCARA not in valor:
         if valor:
             trocas.setdefault(valor, _MASCARA)

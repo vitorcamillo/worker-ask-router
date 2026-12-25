@@ -545,6 +545,10 @@ def test_gate_senha_pontuada_ou_composta(tmp_path, canal, senha, trecho):
 
 @pytest.mark.parametrize("args, texto, esperado", [
     (["--password", "alpha beta; gamma"], "beta", "[REDACTED]"),
+    (["--password", "alpha (beta) gamma"], "beta", "[REDACTED]"),
+    (["--cookie", "sid=ZEBRA9999; priority=A&BETA9999"], "A&BETA9999 -", "[REDACTED] -"),
+    (["--cookie", "sid=ZEBRA9999; priority=X"], "X -", "[REDACTED] -"),
+    (["-H", "Set-Cookie: sid=ZEBRA9999; Path=/admin; Priority=High"], "ZEBRA9999 /admin High", "[REDACTED] /admin High"),
     (["--cookie", "sid=ZEBRA9999; priority=EXEMPLO9"], "EXEMPLO9 -", "[REDACTED] -"),
     (["--cookie", "sid=ZEBRA9999; Path=/admin; Secure"], "ZEBRA9999 /admin Secure", "[REDACTED] /admin Secure"),
 ])
