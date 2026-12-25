@@ -312,13 +312,12 @@ _PALAVRA_URL = re.compile(rf"""(?:{_TRECHO_CITADO.pattern}|\\.|[^\s"'\\])+""", r
 
 
 # E-mail completo entre aspas e isolado: não é o resto da senha de uma URL.
-_CONTATO_CITADO = re.compile(r"""(?<=\s)(["'])[\w.+-]+@[\w-]+(?:\.[\w-]+)+\1(?=\s|$)""")
+_CONTATO_CITADO = re.compile(r"""(?<=\s)(["'])[\w.+-]+@[\w-]+(?:\.[\w-]+)+\1(?=[.,;:!?]*(?:\s|$))""")
 
 
 def _url_ambigua(linha):
     """Em `://a:1&--password1=b@c` não se sabe onde a senha começa nem termina."""
     linha = _ESPACO_NUMERADA.sub(r"\1\2", linha)
-    primeira_aspa = re.search(r"""['"\\]""", linha)
     sem_contatos = _CONTATO_CITADO.sub(lambda m: " " * len(m[0]), linha)
     def ultima_aspa(texto):
         return max(map(texto.rfind, ("'", '"', "\\ ")))
@@ -327,9 +326,13 @@ def _url_ambigua(linha):
     for m in re.finditer(r"\S+", linha):
         url = m[0].partition("://")[2]
         inicio = m.end() - len(url)
-        aspa = completa if primeira_aspa and primeira_aspa.start() < inicio else filtrada
         fim = next((n.end() for n in _OPCAO_NUMERADA.finditer(url) if "--" in n[0] and n.end() < len(url)), None)
-        if fim is not None and ("@" in url or aspa > inicio + fim):
+        if fim is None:
+            continue
+        # Aspas fechadas antes da URL não ligam o contato à senha.
+        prefixo = _TRECHO_CITADO.sub("", linha[:inicio])
+        aspa = completa if re.search(r"""['"\\]""", prefixo) else filtrada
+        if "@" in url or aspa > inicio + fim:
             return True
     return False
 
@@ -1046,7 +1049,7 @@ def _executar_comando(command: list[str], root: Path, timeout: float, trocas=Non
             )
         if segredos_saida is not None:
             for texto in (stdout, stderr):
-                if texto and "://" in texto:
+                if texto:
                     _mascarar_texto(texto, segredos_saida, saida=True)
     if "error" in base:
         base["error"] = _ocultar(base["error"], trocas)
@@ -1131,7 +1134,7 @@ def executar_plano(
                     dict.fromkeys([*check.get("evidence", []), "command_results"])
                 )
     relatorio["finished_at"] = _agora()
-    # A URL pode surgir depois de um comando que já imprimiu a senha.
+    # A credencial pode surgir depois de um comando que já imprimiu a senha.
     def ocultar_saidas(valor):
         if isinstance(valor, dict):
             return {k: ocultar_saidas(v) for k, v in valor.items()}
