@@ -4,6 +4,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -560,6 +561,15 @@ def test_gate_senha_pontuada_ou_composta(tmp_path, canal, senha, trecho):
 ])
 def test_gate_delimitadores_e_atributos_de_cookie(tmp_path, args, texto, esperado):
     assert _gate_saidas(tmp_path, [texto], "stdout", args)[0]["stdout"] == esperado
+
+
+def test_gate_sufixo_cookie_com_muitos_iguais_internos():
+    gate = _quality_gate()
+    valor = "=" * 8000 + "a"
+    inicio = time.process_time()
+    partes = gate._partes_cookie(valor + "%3D=%3d")
+    assert time.process_time() - inicio < 1
+    assert valor in partes
 
 
 def test_gate_partes_de_set_cookie_na_saida(tmp_path):

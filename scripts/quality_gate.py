@@ -679,7 +679,16 @@ def _partes_cookie(conteudo):
                 trecho = trecho[nome.end():]
     partes = {parte.strip() for parte in partes}
     partes |= {parte.strip("\\\"' ") for parte in partes}
-    partes |= {re.sub("(?:=|%3[dD])+$", "", parte) for parte in partes}
+    for parte in tuple(partes):
+        fim = len(parte)
+        while fim:
+            if parte[fim - 1] == "=":
+                fim -= 1
+            elif parte.endswith(("%3d", "%3D"), 0, fim):
+                fim -= 3
+            else:
+                break
+        partes.add(parte[:fim])
     # Um sinal solto apagaria os separadores das outras saídas.
     return {p for p in partes if (len(p) > 1 or p.isalnum()) and p.strip("=") and _MASCARA not in p}
 
