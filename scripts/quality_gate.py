@@ -666,17 +666,19 @@ def _partes_cookie(conteudo):
     """
     partes = {conteudo, urllib.parse.unquote(conteudo)}
     variantes = {re.sub(aspas, "", valor) for valor in partes for aspas in ("$^", r"""[\\"']""")}
-    # Preserve também trechos como ALFA%26BETA entre delimitadores literais.
-    for minimo, separador in ((0, "[&,;]"), (0, _SEPARA_VALOR), (4, _SEPARA_VALOR + r"|\s")):
-        for trecho in {t for variante in variantes for t in re.split(separador, variante)}:
-            for _ in range(4):  # `a=b=c`: com limite, para o custo não crescer com o quadrado do texto.
-                if len(trecho) >= minimo:
-                    partes |= {trecho, urllib.parse.unquote(trecho)}
-                # Nome não tem espaço: em `X status=200`, `200` não é valor de cookie.
-                nome = re.match(r"\s*[^\s=%]*(?:%(?!3[dD])[^\s=%]*)*(?:=|%3[dD])", trecho)
-                if not nome:
-                    break
-                trecho = trecho[nome.end():]
+    # Também conta o trecho que tem separador codificado dentro (`ALFA%26BETA`).
+    trechos = {t for variante in variantes for sep in ("[&,;]", _SEPARA_VALOR) for t in re.split(sep, variante)}
+    candidatos = {(0, t) for t in trechos}
+    candidatos.update((4 if i else 0, palavra) for t in trechos for i, palavra in enumerate(t.split()))
+    for minimo, trecho in candidatos:
+        for _ in range(4):  # `a=b=c`: com limite, para o custo não crescer com o quadrado do texto.
+            if len(trecho) >= minimo:
+                partes |= {trecho, urllib.parse.unquote(trecho)}
+            # Nome não tem espaço: em `X status=200`, `200` não é valor de cookie.
+            nome = re.match(r"\s*[^\s=%]*(?:%(?!3[dD])[^\s=%]*)*(?:=|%3[dD])", trecho)
+            if not nome:
+                break
+            trecho = trecho[nome.end():]
     partes = {parte.strip() for parte in partes}
     partes |= {parte.strip("\\\"' ") for parte in partes}
     for parte in tuple(partes):

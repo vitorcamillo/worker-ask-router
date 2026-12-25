@@ -607,6 +607,7 @@ def test_gate_cookie_com_fragmento_percentual(tmp_path, canal, bruto, decodifica
 
 @pytest.mark.parametrize("cookie, texto, visivel", [
     ("sid=FIRST999&ALFA%26BETA", "ALFA%26BETA", "[REDACTED]"),
+    ("sid=ALFA9999%26b%3DXYZ status=200", "XYZ 200 OK", "[REDACTED] 200 OK"),
     ("sid=ALFA9999%26BETA9999 status=200", "ALFA9999 BETA9999 200 OK", "[REDACTED] [REDACTED] 200 OK"),
 ])
 def test_gate_cookie_nao_revela_trecho_nem_apaga_vizinho(tmp_path, cookie, texto, visivel):
