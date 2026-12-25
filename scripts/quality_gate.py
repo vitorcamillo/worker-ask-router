@@ -656,27 +656,30 @@ _ENVOLTORIOS = {
 }
 
 
+_SEPARA_VALOR = "[&,;]|%(?:26|2[cC]|3[bB]|20)"
+
+
 def _partes_cookie(conteudo):
-    """Valor inteiro e fragmentos separados por &, vírgula, ponto e vírgula ou espaço codificado."""
-    partes = set()
-    valores = {conteudo, urllib.parse.unquote(conteudo)}
-    # Preserve a codificação interna dos valores ao separar os pares do cookie.
-    valores.update(re.split(r"(?i)%(?:26|2c|3b|20)", conteudo))
-    if "%20" in conteudo:
-        valores.update(urllib.parse.unquote(parte) for parte in conteudo.split("%20"))
-    for valor in valores:
-        partes.add(valor)
-        for variante in {valor, re.sub(r"""[\\"']""", "", valor)}:
-            for trecho in re.split("[&,;]", variante):
-                for _ in range(4):  # `a=b=c`: com limite, para o custo não crescer com o quadrado do texto.
-                    partes.add(trecho)
-                    campos = re.split("=|%3[dD]", trecho, maxsplit=1)
-                    if len(campos) == 1:
-                        break
-                    trecho = campos[1]
+    """Valor inteiro e cada trecho entre separadores, com e sem nome, aspas e `=` final, como escrito e decodificado.
+
+    O separador pode vir literal ou codificado (`%26`). Palavra depois de espaço literal só conta com 4 caracteres ou mais.
+    """
+    partes = {conteudo, urllib.parse.unquote(conteudo)}
+    variantes = {re.sub(aspas, "", valor) for valor in partes for aspas in ("$^", r"""[\\"']""")}
+    # Preserve também trechos como ALFA%26BETA entre delimitadores literais.
+    for minimo, separador in ((0, "[&,;]"), (0, _SEPARA_VALOR), (4, _SEPARA_VALOR + r"|\s")):
+        for trecho in {t for variante in variantes for t in re.split(separador, variante)}:
+            for _ in range(4):  # `a=b=c`: com limite, para o custo não crescer com o quadrado do texto.
+                if len(trecho) >= minimo:
+                    partes |= {trecho, urllib.parse.unquote(trecho)}
+                # Nome não tem espaço: em `X status=200`, `200` não é valor de cookie.
+                nome = re.match(r"\s*[^\s=%]*(?:%(?!3[dD])[^\s=%]*)*(?:=|%3[dD])", trecho)
+                if not nome:
+                    break
+                trecho = trecho[nome.end():]
     partes = {parte.strip() for parte in partes}
     partes |= {parte.strip("\\\"' ") for parte in partes}
-    partes |= {parte.rstrip("=") for parte in partes}
+    partes |= {re.sub("(?:=|%3[dD])+$", "", parte) for parte in partes}
     # Um sinal solto apagaria os separadores das outras saídas.
     return {p for p in partes if (len(p) > 1 or p.isalnum()) and p.strip("=") and _MASCARA not in p}
 

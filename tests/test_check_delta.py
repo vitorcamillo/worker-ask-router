@@ -595,6 +595,15 @@ def test_gate_cookie_com_fragmento_percentual(tmp_path, canal, bruto, decodifica
     assert resultados[0][canal] == resultados[2][canal] == "[REDACTED] [REDACTED]"
 
 
+@pytest.mark.parametrize("cookie, texto, visivel", [
+    ("sid=FIRST999&ALFA%26BETA", "ALFA%26BETA", "[REDACTED]"),
+    ("sid=ALFA9999%26BETA9999 status=200", "ALFA9999 BETA9999 200 OK", "[REDACTED] [REDACTED] 200 OK"),
+])
+def test_gate_cookie_nao_revela_trecho_nem_apaga_vizinho(tmp_path, cookie, texto, visivel):
+    resultados = _gate_saidas(tmp_path, [texto, f"Cookie: {cookie}", texto], "stdout")
+    assert resultados[0]["stdout"] == resultados[2]["stdout"] == visivel
+
+
 def test_gate_oculta_antes_de_cortar_a_saida(tmp_path):
     texto = "DEMO9999" + " " * 1996
     resultados = _gate_saidas(tmp_path, [texto, 'password="alpha DEMO9999"', texto], "stdout")
