@@ -232,7 +232,7 @@ def _finalizar_relatorio(raiz, caminho, reserva, antes):
         reserva.replace(caminho)
 
 
-def _executar_bloco(comandos, raiz, categoria, timeout, gerais):
+def _executar_bloco(comandos, raiz, categoria, timeout, gerais, segredos_saida):
     antes = _fotografar_relatorios(raiz, categoria) if categoria in _RELATORIOS else {}
     with ExitStack() as pilha:
         if antes:
@@ -246,7 +246,7 @@ def _executar_bloco(comandos, raiz, categoria, timeout, gerais):
                     # Sem permissão de mover, ainda exija mudança de conteúdo.
                     continue
                 pilha.callback(_finalizar_relatorio, raiz, caminho, reserva, antes)
-        resultados = [_executar_comando(cmd, raiz, timeout, gerais) for cmd in comandos]
+        resultados = [_executar_comando(cmd, raiz, timeout, gerais, segredos_saida) for cmd in comandos]
     return resultados, antes
 
 
@@ -311,14 +311,25 @@ _TRECHO_CITADO = re.compile(r""""(?:\\.|[^"\\])*"|'[^']*'""", re.S)
 _PALAVRA_URL = re.compile(rf"""(?:{_TRECHO_CITADO.pattern}|\\.|[^\s"'\\])+""", re.S)
 
 
+# E-mail completo entre aspas e isolado: não é o resto da senha de uma URL.
+_CONTATO_CITADO = re.compile(r"""(?<=\s)(["'])[\w.+-]+@[\w-]+(?:\.[\w-]+)+\1(?=\s|$)""")
+
+
 def _url_ambigua(linha):
     """Em `://a:1&--password1=b@c` não se sabe onde a senha começa nem termina."""
     linha = _ESPACO_NUMERADA.sub(r"\1\2", linha)
-    aspa = max(map(linha.rfind, ("'", '"', "\\ ")))
+    primeira_aspa = re.search(r"""['"\\]""", linha)
+    sem_contatos = _CONTATO_CITADO.sub(lambda m: " " * len(m[0]), linha)
+    def ultima_aspa(texto):
+        return max(map(texto.rfind, ("'", '"', "\\ ")))
+
+    completa, filtrada = ultima_aspa(linha), ultima_aspa(sem_contatos)
     for m in re.finditer(r"\S+", linha):
         url = m[0].partition("://")[2]
+        inicio = m.end() - len(url)
+        aspa = completa if primeira_aspa and primeira_aspa.start() < inicio else filtrada
         fim = next((n.end() for n in _OPCAO_NUMERADA.finditer(url) if "--" in n[0] and n.end() < len(url)), None)
-        if fim is not None and ("@" in url or aspa > m.end() - len(url) + fim):
+        if fim is not None and ("@" in url or aspa > inicio + fim):
             return True
     return False
 
@@ -981,7 +992,7 @@ def _saidas_publicas(argv, stdout, stderr, trocas):
     return {"stdout": _redigir(_ocultar(stdout, trocas)), "stderr": _redigir(_ocultar(stderr, trocas))}
 
 
-def _executar_comando(command: list[str], root: Path, timeout: float, trocas=None) -> dict[str, Any]:
+def _executar_comando(command: list[str], root: Path, timeout: float, trocas=None, segredos_saida=None) -> dict[str, Any]:
     inicio = time.monotonic()
     trocas = dict(trocas or {})
     base: dict[str, Any] = {"argv": _argv_publico(command, trocas)}
@@ -1033,6 +1044,10 @@ def _executar_comando(command: list[str], root: Path, timeout: float, trocas=Non
                 returncode=processo.returncode,
                 **_saidas_publicas(base["argv"], stdout, stderr, trocas),
             )
+        if segredos_saida is not None:
+            for texto in (stdout, stderr):
+                if texto and "://" in texto:
+                    _mascarar_texto(texto, segredos_saida, saida=True)
     if "error" in base:
         base["error"] = _ocultar(base["error"], trocas)
     base["duration_s"] = round(time.monotonic() - inicio, 3)
@@ -1051,6 +1066,7 @@ def executar_plano(
     metricas = relatorio["metrics"]
     metricas.update(dict.fromkeys(METRICAS))
     gerais = {}
+    segredos_saida = {}
     for check in plano["checks"].values():
         _comandos_publicos(check.get("commands", []), gerais, coleta=True)
     for categoria, check in relatorio["checks"].items():
@@ -1072,7 +1088,7 @@ def executar_plano(
             check["reason"] = "commands deve ser uma lista de argv[]"
             continue
         try:
-            resultados, antes = _executar_bloco(comandos, raiz, categoria, timeout, gerais)
+            resultados, antes = _executar_bloco(comandos, raiz, categoria, timeout, gerais, segredos_saida)
         except _LinkRelatorio as erro:
             check["status"] = "BLOCKED"
             check["reason"] = str(erro)
@@ -1115,6 +1131,39 @@ def executar_plano(
                     dict.fromkeys([*check.get("evidence", []), "command_results"])
                 )
     relatorio["finished_at"] = _agora()
+    # A URL pode surgir depois de um comando que já imprimiu a senha.
+    def ocultar_saidas(valor):
+        if isinstance(valor, dict):
+            return {k: ocultar_saidas(v) for k, v in valor.items()}
+        if isinstance(valor, list):
+            return [ocultar_saidas(v) for v in valor]
+        return _ocultar(valor, segredos_saida) if isinstance(valor, str) else valor
+
+    # Senha comum (`postgres`) não pode estragar o caminho de um arquivo que existe:
+    # sem ele, um relatório válido seria reprovado por falta de evidência.
+    def ocultar_evidencia(check, item):
+        if not isinstance(item, str):
+            return ocultar_saidas(item)
+        caminho, sep, trecho = item.partition("#")
+        if "://" in caminho or not _evidencia_existe(relatorio, check, item):
+            return ocultar_saidas(item)
+        return caminho + sep + ocultar_saidas(trecho)
+
+    if segredos_saida:
+        if "scope" in relatorio:
+            relatorio["scope"] = ocultar_saidas(relatorio["scope"])
+        for check in relatorio["checks"].values():
+            for campo in ("commands", "reason"):
+                if campo in check:
+                    check[campo] = ocultar_saidas(check[campo])
+            if isinstance(check.get("evidence"), list):
+                check["evidence"] = [ocultar_evidencia(check, item) for item in check["evidence"]]
+            elif "evidence" in check:
+                check["evidence"] = ocultar_saidas(check["evidence"])
+            for resultado in check["command_results"]:
+                for campo in ("argv", "stdout", "stderr", "error"):
+                    if campo in resultado:
+                        resultado[campo] = ocultar_saidas(resultado[campo])
     return relatorio
 
 

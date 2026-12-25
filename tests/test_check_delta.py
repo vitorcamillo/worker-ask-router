@@ -192,10 +192,43 @@ def test_gate_url_ambigua_oculta_argv_e_saidas(atribuicao):
     assert gate._argv_publico(["app", "EXEMPLO123"], trocas) == ["app", gate._MASCARA]
 
 
-def test_gate_email_separado_da_url_preserva_a_saida():
+@pytest.mark.parametrize("canal", ["stdout", "stderr"])
+def test_gate_url_ambigua_so_na_saida_protege_outros_comandos(tmp_path, canal):
     gate = _quality_gate()
-    saida = gate._saidas_publicas(["app"], "https://h/?--password1=abc contato a@b.com\n4 passed", "", {})
-    assert saida["stdout"] == f"https://h/?--password1={gate._MASCARA} contato a@b.com\n4 passed"
+    plano = gate.novo_plano(tmp_path)
+    repetir = [sys.executable, "-c", "import sys; print(sys.argv[1])", "EXEMPLO123"]
+    (tmp_path / "saida.txt").write_text("https://u:abc;--password1=EXEMPLO123@host")
+    gerar = [sys.executable, "-c", f"import sys; print(open('saida.txt').read(), file=sys.{canal})"]
+    plano["checks"]["unit"]["commands"] = [repetir, gerar, repetir]
+    relatorio = gate.executar_plano(plano)
+    resultados = relatorio["checks"]["unit"]["command_results"]
+    assert [r["returncode"] for r in resultados] == [0, 0, 0]
+    assert resultados[1][canal] == gate._MASCARA
+    assert "EXEMPLO123" not in json.dumps(relatorio)
+
+
+def test_gate_segredos_da_saida_preservam_status_e_evidencia(tmp_path):
+    gate = _quality_gate()
+    plano = gate.novo_plano(tmp_path)
+    evidencia = "test_postgres.py"
+    (tmp_path / evidencia).touch()
+    (tmp_path / "saida.txt").write_text("postgres://postgres:postgres@localhost/db\nhttp://x token=PASS")
+    plano["checks"]["unit"].update(
+        commands=[[sys.executable, "-c", "print(open('saida.txt').read())"]],
+        evidence=[evidencia],
+    )
+    relatorio = gate.executar_plano(plano)
+    unit = relatorio["checks"]["unit"]
+    assert unit["status"] == "PASS"
+    assert evidencia in unit["evidence"]
+    assert not any(erro.startswith("unit:") for erro in gate.validar_relatorio(relatorio))
+
+
+@pytest.mark.parametrize("contato", ["a@b.com", '"a@b.com"', "'a@b.com'"])
+def test_gate_email_separado_da_url_preserva_a_saida(contato):
+    gate = _quality_gate()
+    saida = gate._saidas_publicas(["app"], f"https://h/?--password1=abc contato {contato}\n4 passed", "", {})
+    assert saida["stdout"] == f"https://h/?--password1={gate._MASCARA} contato {contato}\n4 passed"
 
 
 def test_gate_curl_senha_codificada_na_saida():
