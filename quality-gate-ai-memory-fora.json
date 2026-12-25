@@ -63,7 +63,7 @@
       "applicable": true,
       "status": "NOT_RUN",
       "commands": [
-        ["python3", "-c", "import ast, pathlib; n = [f.name for f in ast.walk(ast.parse(pathlib.Path('tests/test_check_mutantes.py').read_text())) if isinstance(f, ast.FunctionDef) and f.name.startswith('test_')]; print(len(n), 'testes do check_mutantes;', len(pathlib.Path('scripts/check_mutantes.py').read_text().splitlines()), 'linhas'); assert len(n) == 8"],
+        ["python3", "-c", "import ast, pathlib; n = [f.name for f in ast.walk(ast.parse(pathlib.Path('tests/test_check_mutantes.py').read_text())) if isinstance(f, ast.FunctionDef) and f.name.startswith('test_')]; print(len(n), 'testes do check_mutantes;', len(pathlib.Path('scripts/check_mutantes.py').read_text().splitlines()), 'linhas'); assert len(n) == 9"],
         ["bash", "-c", "git diff --stat -- worker_router.py bin/claude-ask bin/codex-ask tests/test_router_availability.py tests/test_wrappers.py"]
       ],
       "command_results": [],

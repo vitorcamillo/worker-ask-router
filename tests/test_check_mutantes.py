@@ -68,6 +68,14 @@ def test_sobrevivente_reprova_e_e_listado(tmp_path):
     assert _rodar(root, "--min", "50.01", *MATA, *VIVE).returncode == 1
 
 
+def test_arquivo_residual_nao_mata_mutantes(tmp_path):
+    root = _projeto(tmp_path)
+    comando = [sys.executable, "-c", "from pathlib import Path; Path('residuo').touch(exist_ok=False)"]
+    proc = _rodar(root, *MATA, *VIVE, comando=comando)
+    assert proc.returncode == 1, proc.stderr
+    assert json.loads(proc.stdout)["sobreviventes"] == 2
+
+
 def test_base_vermelha_nao_conta_como_morte(tmp_path):
     root = _projeto(tmp_path)
     falha = ["sh", "-c", "echo saida da base; exit 3"]

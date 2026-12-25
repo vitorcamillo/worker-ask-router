@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Mutação dirigida: aplica trocas de texto declaradas, uma por vez, numa cópia temporária.
 
 Serve ao delta que ``check_delta.py`` não muta (constante de texto, shell, heredoc). Cada
@@ -64,7 +63,7 @@ def _preparar(estagio: Path, arquivo: str, antigo: str, novo: str) -> dict[str, 
         raise ValueError(f"{arquivo}: trecho precisa ocorrer 1 vez e mudar (ocorre {vezes}): {antigo!r}")
     return {
         "kind": f"Texto:{arquivo}", "lineno": texto.count("\n", 0, texto.index(antigo)) + 1,
-        "caminho": caminho, "original": original, "old": antigo, "new": novo,
+        "caminho": caminho.relative_to(estagio), "old": antigo, "new": novo,
         "mutado": texto.replace(antigo, novo).encode("utf-8"),
     }
 
@@ -92,17 +91,22 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 _copiar_estagio(root, "", [], estagio)
             mutantes = [_preparar(estagio, *item) for item in args.mutant]
-            cwd = _dentro(estagio, args.cwd)
+            cwd = _dentro(estagio, args.cwd).relative_to(estagio)
+            _limpar_pycache(estagio)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             return _erro(str(exc))
 
-        def rodar() -> subprocess.CompletedProcess[str] | None:
-            _limpar_pycache(estagio)
-            try:
-                return subprocess.run(comando, cwd=cwd, env=_ambiente(), capture_output=True,
-                                      text=True, timeout=args.timeout, check=False)
-            except subprocess.TimeoutExpired:
-                return None
+        def rodar(item=None) -> subprocess.CompletedProcess[str] | None:
+            with tempfile.TemporaryDirectory(prefix="check-corrida-") as pasta_copia:
+                copia = Path(pasta_copia)
+                shutil.copytree(estagio, copia, dirs_exist_ok=True)
+                if item is not None:
+                    (copia / item["caminho"]).write_bytes(item["mutado"])
+                try:
+                    return subprocess.run(comando, cwd=copia / cwd, env=_ambiente(), capture_output=True,
+                                          text=True, timeout=args.timeout, check=False)
+                except subprocess.TimeoutExpired:
+                    return None
 
         try:
             base = rodar()
@@ -113,11 +117,10 @@ def main(argv: list[str] | None = None) -> int:
             return _erro("base vermelha ou sem resposta: nada foi mutado")
         resultados: list[dict[str, Any]] = []
         for item in mutantes:
-            item["caminho"].write_bytes(item["mutado"])
             try:
-                corrida = rodar()
-            finally:
-                item["caminho"].write_bytes(item["original"])
+                corrida = rodar(item)
+            except OSError as exc:
+                return _erro(f"falha ao executar mutante: {exc}")
             resultados.append({"mutante": item, "morto": corrida is None or corrida.returncode != 0})
 
     _escrever_mutacoes(root, resultados)
