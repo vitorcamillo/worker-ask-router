@@ -660,6 +660,8 @@ def _partes_cookie(conteudo):
     """Valor inteiro e fragmentos separados por &, vírgula, ponto e vírgula ou espaço codificado."""
     partes = set()
     valores = {conteudo, urllib.parse.unquote(conteudo)}
+    # Preserve a codificação interna dos valores ao separar os pares do cookie.
+    valores.update(re.split(r"(?i)%(?:26|2c|3b|20)", conteudo))
     if "%20" in conteudo:
         valores.update(urllib.parse.unquote(parte) for parte in conteudo.split("%20"))
     for valor in valores:
@@ -668,7 +670,10 @@ def _partes_cookie(conteudo):
             for trecho in re.split("[&,;]", variante):
                 for _ in range(4):  # `a=b=c`: com limite, para o custo não crescer com o quadrado do texto.
                     partes.add(trecho)
-                    trecho = trecho.partition("=")[2]
+                    campos = re.split("=|%3[dD]", trecho, maxsplit=1)
+                    if len(campos) == 1:
+                        break
+                    trecho = campos[1]
     partes = {parte.strip() for parte in partes}
     partes |= {parte.strip("\\\"' ") for parte in partes}
     partes |= {parte.rstrip("=") for parte in partes}

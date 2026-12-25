@@ -583,6 +583,18 @@ def test_gate_cookie_com_separador_codificado_e_aspas(tmp_path, canal, cookie):
     assert resultados[1][canal].endswith("\ncontinua")
 
 
+@pytest.mark.parametrize("canal", ["stdout", "stderr"])
+@pytest.mark.parametrize("bruto,decodificado", [
+    ("BETA%2B9999", "BETA+9999"),
+    ("BETA%2B9999%3D", "BETA+9999="),
+])
+def test_gate_cookie_com_fragmento_percentual(tmp_path, canal, bruto, decodificado):
+    texto = f"{bruto} {decodificado}"
+    linha = f"Cookie: sid=ALFA9999%26b%3D{bruto}"
+    resultados = _gate_saidas(tmp_path, [texto, linha, texto], canal)
+    assert resultados[0][canal] == resultados[2][canal] == "[REDACTED] [REDACTED]"
+
+
 def test_gate_oculta_antes_de_cortar_a_saida(tmp_path):
     texto = "DEMO9999" + " " * 1996
     resultados = _gate_saidas(tmp_path, [texto, 'password="alpha DEMO9999"', texto], "stdout")
