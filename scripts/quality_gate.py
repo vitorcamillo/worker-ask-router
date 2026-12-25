@@ -10,6 +10,9 @@ Credenciais viram `[REDACTED]` no relatório. Limites conhecidos e aceitos:
 - palavra de resultado (`PASS`, `ok`, `true`) ou número com menos de 6 dígitos, visto só na saída e fora de URL, de
   opção `--` ou de senha citada com várias palavras, não é ocultado nos outros comandos (`test_token: ok`);
 - palavra com menos de 4 caracteres de uma senha com espaços só é ocultada nos outros comandos se veio da saída;
+- senha sem espaços some inteira, não por pedaços: o `EXEMPLO9` de `alpha/EXEMPLO9` sozinho continua visível, porque
+  ocultar pedaços apagaria os nomes de pasta de `SENHA=/run/secrets/db`;
+- sinal solto de uma senha citada (`-`, `/`) não é ocultado: apagaria os separadores das outras saídas;
 - linha de comando impressa na saída (`mysql -pX`, `curl -u ana:X`) não é interpretada como a do próprio plano;
 - senha de várias palavras sem aspas, ou com aspas que não fecham, só tem a primeira palavra reconhecida com certeza
   (`password: MEIO FIM`).
@@ -649,11 +652,15 @@ _ENVOLTORIOS = {
 }
 
 
-def _registrar(valor, trocas, *, cookie=False):
+def _registrar(valor, trocas, *, cookie=False, set_cookie=False):
     campos = valor.split(";") if cookie else [valor]
+    # Também há valores de Set-Cookie sem cabeçalho nos argumentos do curl.
+    atributos = set_cookie or any(
+        campo.strip().lower() in {"secure", "httponly", "partitioned"} for campo in campos[1:]
+    )
     variantes = [
         parte for i, campo in enumerate(campos)
-        if not i or campo.partition("=")[0].strip().lower() not in {
+        if not atributos or not i or campo.partition("=")[0].strip().lower() not in {
             "path", "domain", "expires", "max-age", "samesite", "priority",
         }
         for parte in re.findall(r"=([^;&,\s]+)", campo)
@@ -671,7 +678,7 @@ def _registrar(valor, trocas, *, cookie=False):
             palavras = valor.split()
             variantes += palavras
             if not cookie and len(palavras) > 1:
-                variantes += re.split(r"[&;,\s]+", valor)
+                variantes += re.split(r"[&;,\s]+", valor) + [re.sub(r"^\W+|\W+$", "", p) for p in palavras]
     for variante in variantes:
         if len(variante) >= 4 and _MASCARA not in variante:
             trocas.setdefault(variante, _MASCARA)
@@ -757,11 +764,18 @@ def _mascarar_texto(texto, trocas, saida=False, ambiguos=None):
         )
         destino = trocas if explicita or ambiguos is None else ambiguos
         cookie = "cookie" in grupos or grupos.get("nome", "").lower().endswith("cookie")
-        _registrar(valor, destino, cookie=cookie)
+        set_cookie = (grupos.get("cookie") or grupos.get("nome", "")).lower().endswith("set-cookie")
+        _registrar(valor, destino, cookie=cookie, set_cookie=set_cookie)
         if saida and grupos.get("aspas") and not (cookie and ";" in valor):
-            for palavra in valor.split():
-                if len(palavra) >= 4 or explicita:
+            palavras = valor.split()
+            for palavra in palavras:
+                # Um `-` ou `/` solto apagaria os separadores das outras saídas.
+                if len(palavra) >= 4 or (explicita and (len(palavra) > 1 or palavra.isalnum())):
                     _registrar(palavra, destino)
+                    if explicita and len(palavras) > 1:
+                        limpa = re.sub(r"^\W+|\W+$", "", palavra)
+                        if limpa != palavra and (len(limpa) > 1 or limpa.isalnum()):
+                            _registrar(limpa, destino)
         inicio = m.start("valor") - m.start()
         return m[0][:inicio] + _MASCARA + m[0][inicio + len(valor):]
 
@@ -777,12 +791,16 @@ def _mascarar_texto(texto, trocas, saida=False, ambiguos=None):
         r"""://[^:/@\s'"]*:(?P<valor>[^/\s'"]+|(?!\d{1,5}/)(?=.{1,4096}@)[^@\s'"]{1,4096})@""",
         r"""://(?P<valor>[^:/@\s'"]{20,})@""",
         r"""(?i)(?:authorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token|digest|apikey)\s+)?|\bbearer\s+)(?P<valor>[^\s'";,]+)""",
-        r"""(?i)(?P<cookie>cookie)["']?\s*:\s*["']?(?P<valor>[^\r\n"']+)""",
+        r"""(?i)(?P<cookie>(?:set-)?cookie)["']?\s*:\s*["']?(?P<valor>[^\r\n"']+)""",
         r"""(?<![\w.+/-])(?P<nome>[\w.+/-]*(?i:pass|passwords?[123]?|passwd|passphrase|senha|secret|token|cookie|credentials?|key|pwd))"""
         r"""["']?\s*[:=](?!//)\s*(?P<aspas>["'])?(?P<valor>(?(aspas)(?:\\.|[^\\])*?|[^\s&;,"']+))(?(aspas)(?P=aspas))""",
         r"\b(?P<valor>(?:(?:sk[_-]|gh[pousr]_|github_pat_|glpat-)[\w-]{12,}|(?:xox[bpars]|xapp|AKIA|ASIA)[\w-]{10,}))",
     )
 
+    # A senha entre aspas é registrada inteira antes que outro padrão troque um trecho dela (`"a Bearer b"`).
+    for m in re.finditer(padroes[4], texto):
+        if m["aspas"]:
+            substituir(m)
     texto = _SENHA_NUMERADA.sub(numerada, texto)
     for padrao in padroes:
         texto = re.sub(padrao, substituir, texto)
