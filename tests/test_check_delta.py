@@ -548,12 +548,23 @@ def test_gate_senha_pontuada_ou_composta(tmp_path, canal, senha, trecho):
     (["--password", "alpha (beta) gamma"], "beta", "[REDACTED]"),
     (["--cookie", "sid=ZEBRA9999; priority=A&BETA9999"], "A&BETA9999 -", "[REDACTED] -"),
     (["--cookie", "sid=ZEBRA9999; priority=X"], "X -", "[REDACTED] -"),
+    (["--cookie", "sess=uid=ana&tok=SEGREDO99"], "SEGREDO99", "[REDACTED]"),
+    (["--cookie", "sid=ZEBRA9999,resto; b=c"], "ZEBRA9999", "[REDACTED]"),
+    (["--cookie", "a=AAAA1111, b=BBBB2222"], "AAAA1111 BBBB2222", "[REDACTED] [REDACTED]"),
+    (["--cookie", "theme=1; x=-; y=/"], "1 passed - a / b", "[REDACTED] passed - a / b"),
     (["-H", "Set-Cookie: sid=ZEBRA9999; Path=/admin; Priority=High"], "ZEBRA9999 /admin High", "[REDACTED] /admin High"),
     (["--cookie", "sid=ZEBRA9999; priority=EXEMPLO9"], "EXEMPLO9 -", "[REDACTED] -"),
     (["--cookie", "sid=ZEBRA9999; Path=/admin; Secure"], "ZEBRA9999 /admin Secure", "[REDACTED] /admin Secure"),
 ])
 def test_gate_delimitadores_e_atributos_de_cookie(tmp_path, args, texto, esperado):
     assert _gate_saidas(tmp_path, [texto], "stdout", args)[0]["stdout"] == esperado
+
+
+def test_gate_partes_de_set_cookie_na_saida(tmp_path):
+    texto = "ZEBRA9999 SEGREDO99 /admin"
+    linha = "Set-Cookie: sid=ZEBRA9999,resto&tok=SEGREDO99; Path=/admin"
+    resultados = _gate_saidas(tmp_path, [texto, linha, texto], "stdout")
+    assert resultados[0]["stdout"] == resultados[2]["stdout"] == "[REDACTED] [REDACTED] /admin"
 
 
 @pytest.mark.parametrize("args, visivel", [

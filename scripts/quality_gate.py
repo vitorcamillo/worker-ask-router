@@ -12,7 +12,8 @@ Credenciais viram `[REDACTED]` no relatório. Limites conhecidos e aceitos:
 - palavra com menos de 4 caracteres de uma senha com espaços só é ocultada nos outros comandos se veio da saída;
 - senha sem espaços some inteira, não por pedaços: o `EXEMPLO9` de `alpha/EXEMPLO9` sozinho continua visível, porque
   ocultar pedaços apagaria os nomes de pasta de `SENHA=/run/secrets/db`;
-- sinal solto de uma senha citada (`-`, `/`) não é ocultado: apagaria os separadores das outras saídas;
+- sinal solto de uma senha citada ou de um cookie (`-`, `/`) não é ocultado para preservar separadores;
+- valores curtos de cookies, como `1` ou `X`, também ocultam números ou palavras iguais isolados em outras saídas;
 - linha de comando impressa na saída (`mysql -pX`, `curl -u ana:X`) não é interpretada como a do próprio plano;
 - senha de várias palavras sem aspas, ou com aspas que não fecham, só tem a primeira palavra reconhecida com certeza
   (`password: MEIO FIM`).
@@ -667,10 +668,9 @@ def _registrar(valor, trocas, *, cookie=False, set_cookie=False):
             continue
         if cookie:
             conteudo = conteudo.strip()
-            if conteudo and _MASCARA not in conteudo:
+            if (len(conteudo) > 1 or conteudo.isalnum()) and _MASCARA not in conteudo:
                 trocas.setdefault(conteudo, _MASCARA)
-        else:
-            variantes.extend(re.findall(r"=([^;&,\s]+)", campo))
+        variantes.extend(re.findall(r"=([^;&,\s]+)", campo))
     if _MASCARA not in valor:
         if valor:
             trocas.setdefault(valor, _MASCARA)
