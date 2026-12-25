@@ -23,6 +23,9 @@ if [ "${ASK_PRESENTATION_ACTIVE:-}" != "1" ] && [ -f "$_ask_helper" ]; then
   exec python3 "$_ask_helper" --provider "codex-ask" -- "$0" "$@"
 fi
 set -uo pipefail
+# ai-memory: revisor/worker headless fica fora da memória compartilhada (nem grava nem injeta);
+# vale também para a cadeia de reserva. A origem cobre o agente cujo hook ignore o dono.
+export AI_MEMORY_CAPTURE_OWNER=worker-ask AI_MEMORY_SESSION_ORIGIN=automation
 
 # guarda anti-drift: binario mudou desde a ultima validacao do ask-doctor? (so avisa)
 _kf="$HOME/.local/state/ask-doctor/known-good.txt"

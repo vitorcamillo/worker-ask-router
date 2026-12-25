@@ -1,0 +1,147 @@
+{
+  "schema_version": 1,
+  "project_root": "/mnt/interno/BackupInterno/harness/worker-ask",
+  "created_at": "2026-12-25T04:04:00.771788+00:00",
+  "scope": {
+    "changed_files": [
+      "worker_router.py",
+      "bin/claude-ask",
+      "bin/codex-ask",
+      "tests/test_router_availability.py",
+      "tests/test_wrappers.py",
+      "scripts/check_mutantes.py",
+      "tests/test_check_mutantes.py",
+      "quality-gate-ai-memory-fora.json"
+    ],
+    "risk": "baixo: duas variáveis de ambiente a mais nos processos dos workers (AI_MEMORY_CAPTURE_OWNER e AI_MEMORY_SESSION_ORIGIN); sem o ai-memory instalado elas não têm efeito. check_mutantes.py é ferramenta de gate, só escreve em cópia temporária e em target/",
+    "acceptance": [
+      "1 worker lançado pelo roteador, pelo claude-ask (tarefa e sonda do modo QA) ou pelo codex-ask recebe AI_MEMORY_CAPTURE_OWNER=worker-ask e AI_MEMORY_SESSION_ORIGIN=automation",
+      "2 com o dono definido o hook do ai-memory não grava sessão do worker (servidor temporário)",
+      "3 check_mutantes.py mede mutantes declarados por troca de texto: base vermelha não conta como morte, cada mutante roda sozinho e o original é preservado",
+      "4 testes acompanham; suítes passam"
+    ]
+  },
+  "checks": {
+    "unit": {
+      "applicable": true,
+      "status": "NOT_RUN",
+      "commands": [
+        ["env", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1", "python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_check_mutantes.py", "tests/test_router_availability.py"],
+        ["env", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1", "python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_wrappers.py", "-k", "AiMemoryFora or sonda_versao_nova"]
+      ],
+      "command_results": [],
+      "evidence": ["tests/test_check_mutantes.py", "tests/test_router_availability.py", "tests/test_wrappers.py"],
+      "reason": "testes novos e os arquivos de teste tocados"
+    },
+    "gherkin": {
+      "applicable": false,
+      "status": "NOT_RUN",
+      "commands": [],
+      "command_results": [],
+      "evidence": ["AGENTS.md"],
+      "reason": "variável de ambiente de infraestrutura e ferramenta de gate, sem regra de negócio; os critérios viram testes nomeados em acceptance"
+    },
+    "quality": {
+      "applicable": true,
+      "status": "NOT_RUN",
+      "commands": [
+        ["python3", "-m", "py_compile", "worker_router.py", "scripts/check_mutantes.py", "tests/test_check_mutantes.py"],
+        ["bash", "-n", "bin/claude-ask"],
+        ["bash", "-n", "bin/codex-ask"],
+        ["uvx", "--offline", "ruff", "check", "--ignore", "EXE002", "scripts/check_mutantes.py", "tests/test_check_mutantes.py"],
+        ["git", "diff", "--check", "--", "worker_router.py", "bin/claude-ask", "bin/codex-ask", "tests/test_router_availability.py", "tests/test_wrappers.py"],
+        ["gitleaks", "detect", "--no-git", "--no-banner", "--redact", "--source", "scripts/check_mutantes.py"],
+        ["gitleaks", "detect", "--no-git", "--no-banner", "--redact", "--source", "tests/test_check_mutantes.py"],
+        ["gitleaks", "detect", "--no-git", "--no-banner", "--redact", "--source", "bin/claude-ask"],
+        ["gitleaks", "detect", "--no-git", "--no-banner", "--redact", "--source", "bin/codex-ask"]
+      ],
+      "command_results": [],
+      "evidence": ["scripts/check_mutantes.py"],
+      "reason": "sintaxe, lint dos arquivos novos (EXE002 ignorado: o disco NTFS marca tudo como executável), espaços e segredos"
+    },
+    "metrics": {
+      "applicable": true,
+      "status": "NOT_RUN",
+      "commands": [
+        ["python3", "-c", "import ast, pathlib; n = [f.name for f in ast.walk(ast.parse(pathlib.Path('tests/test_check_mutantes.py').read_text())) if isinstance(f, ast.FunctionDef) and f.name.startswith('test_')]; print(len(n), 'testes do check_mutantes;', len(pathlib.Path('scripts/check_mutantes.py').read_text().splitlines()), 'linhas'); assert len(n) == 8"],
+        ["bash", "-c", "git diff --stat -- worker_router.py bin/claude-ask bin/codex-ask tests/test_router_availability.py tests/test_wrappers.py"]
+      ],
+      "command_results": [],
+      "evidence": ["tests/test_check_mutantes.py"],
+      "reason": "contagem de testes e tamanho do delta; taxas, cobertura e mutação vêm dos outros blocos"
+    },
+    "mutation": {
+      "applicable": true,
+      "status": "NOT_RUN",
+      "commands": [
+        ["python3", "scripts/check_mutantes.py", "--root", ".", "--min", "100", "--timeout", "400",
+         "--mutant", "worker_router.py", "env[\"AI_MEMORY_CAPTURE_OWNER\"] = \"worker-ask\"", "env[\"AI_MEMORY_CAPTURE_OWNER\"] = \"\"",
+         "--mutant", "worker_router.py", "    env[\"AI_MEMORY_CAPTURE_OWNER\"] = \"worker-ask\"\n", "",
+         "--mutant", "worker_router.py", "env[\"AI_MEMORY_SESSION_ORIGIN\"] = \"automation\"", "env[\"AI_MEMORY_SESSION_ORIGIN\"] = \"interactive\"",
+         "--mutant", "bin/claude-ask", "AI_MEMORY_CAPTURE_OWNER=worker-ask AI_MEMORY_SESSION_ORIGIN=automation CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1", "AI_MEMORY_SESSION_ORIGIN=automation CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1",
+         "--mutant", "bin/claude-ask", " AI_MEMORY_SESSION_ORIGIN=automation CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1", " CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1",
+         "--mutant", "bin/claude-ask", "CLAUDE_CODE_SHELL_PREFIX CLAUDE_ASK_WORKER=1 AI_MEMORY_CAPTURE_OWNER=worker-ask ", "CLAUDE_CODE_SHELL_PREFIX CLAUDE_ASK_WORKER=1 ",
+         "--mutant", "bin/claude-ask", "AI_MEMORY_CAPTURE_OWNER=worker-ask AI_MEMORY_SESSION_ORIGIN=automation \\", "AI_MEMORY_CAPTURE_OWNER=worker-ask \\",
+         "--mutant", "bin/codex-ask", "export AI_MEMORY_CAPTURE_OWNER=worker-ask AI_MEMORY_SESSION_ORIGIN=automation", "export AI_MEMORY_SESSION_ORIGIN=automation",
+         "--mutant", "bin/codex-ask", "export AI_MEMORY_CAPTURE_OWNER=worker-ask AI_MEMORY_SESSION_ORIGIN=automation", "export AI_MEMORY_CAPTURE_OWNER=worker-ask",
+         "--", "python3", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "tests/test_router_availability.py", "tests/test_wrappers.py", "-k", "marca_sessao_como_automacao or AiMemoryFora or sonda_versao_nova"]
+      ],
+      "command_results": [],
+      "thresholds": {"mutation_score_pct": 100},
+      "evidence": ["worker_router.py", "bin/claude-ask", "bin/codex-ask"],
+      "reason": "9 mutantes dirigidos: cada ponto que define o dono ou a origem (roteador, claude-ask na tarefa e na sonda, codex-ask) é removido ou trocado; o próprio check_mutantes.py tem cobertura medida mas não passa por mutação"
+    },
+    "coverage": {
+      "applicable": true,
+      "status": "NOT_RUN",
+      "commands": [
+        ["python3", "scripts/check_delta.py", "coverage", "--root", ".", "--source", "scripts/check_mutantes.py", "--functions", "_erro,_dentro,_copiar,_preparar,main", "--tests", "tests/test_check_mutantes.py"],
+        ["python3", "scripts/check_delta.py", "coverage", "--root", ".", "--source", "worker_router.py", "--functions", "run_wrapper", "--tests", "tests/test_router_runs_cov.py,tests/test_router_availability.py,tests/test_router_zcode_pago.py"]
+      ],
+      "command_results": [],
+      "thresholds": {"coverage_line_pct": 90, "coverage_branch_pct": 80},
+      "evidence": ["scripts/check_mutantes.py", "worker_router.py"],
+      "reason": "duas medições, cada uma reprova sozinha abaixo de 90/80: as cinco funções do check_mutantes.py e run_wrapper; o relatório que fica (e o número do gate) é o de run_wrapper, o menor dos dois. Os wrappers em bash não têm medidor de cobertura: ficam na mutação dirigida"
+    },
+    "acceptance": {
+      "applicable": true,
+      "status": "NOT_RUN",
+      "commands": [
+        ["env", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1", "python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_router_availability.py", "tests/test_wrappers.py", "tests/test_check_mutantes.py", "-k", "marca_sessao_como_automacao or nao_grava_sessao_no_ai_memory or AiMemoryFora or sonda_versao_nova or mutante_morto or sobrevivente_reprova"]
+      ],
+      "command_results": [],
+      "evidence": ["tests/test_router_availability.py", "tests/test_wrappers.py", "tests/test_check_mutantes.py"],
+      "reason": "critérios 1 a 3, um ou mais testes por critério"
+    },
+    "qa": {
+      "applicable": true,
+      "status": "NOT_RUN",
+      "commands": [
+        ["env", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1", "python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_check_mutantes.py", "-k", "base_vermelha or tempo_esgotado or trecho_ausente or copy_aceita or sem_copy"]
+      ],
+      "command_results": [],
+      "evidence": ["tests/test_check_mutantes.py"],
+      "reason": "casos adversariais do medidor: base vermelha, tempo esgotado, trecho ausente/repetido/igual, arquivo fora da cópia, pastas geradas"
+    },
+    "e2e": {
+      "applicable": true,
+      "status": "NOT_RUN",
+      "commands": [
+        ["env", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1", "python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_router_availability.py", "tests/test_check_mutantes.py", "-k", "nao_grava_sessao_no_ai_memory or linha_de_comando"]
+      ],
+      "command_results": [],
+      "evidence": ["tests/test_router_availability.py", "tests/test_check_mutantes.py"],
+      "reason": "run_wrapper contra um servidor ai-memory temporário (nenhuma sessão gravada) e o check_mutantes.py pela linha de comando"
+    }
+  },
+  "metrics": {
+    "unit_pass_rate": null,
+    "gherkin_pass_rate": null,
+    "acceptance_pass_rate": null,
+    "qa_pass_rate": null,
+    "e2e_pass_rate": null,
+    "coverage_line_pct": null,
+    "coverage_branch_pct": null,
+    "mutation_score_pct": null
+  }
+}
