@@ -7,8 +7,10 @@ reproduzíveis sem transformar saída do modelo em código executável.
 Credenciais viram `[REDACTED]` no relatório. Limites conhecidos e aceitos:
 - senha com menos de 8 caracteres colada a outra palavra da saída continua visível, salvo em `-pX`: ocultar a senha
   `test` apagaria parte de `test_login.py`. Num argumento de comando, com 4 ou mais, o argumento inteiro é ocultado;
-- palavra de resultado (`PASS`, `ok`, `true`) ou número com menos de 6 dígitos, visto só na saída e fora de URL ou de
-  opção `--`, não é ocultado nos outros comandos (`test_token: ok`);
+- palavra de resultado (`PASS`, `ok`, `true`) ou número com menos de 6 dígitos, visto só na saída e fora de URL, de
+  opção `--` ou de senha citada com várias palavras, não é ocultado nos outros comandos (`test_token: ok`);
+- palavra com menos de 4 caracteres de uma senha com espaços só é ocultada nos outros comandos se veio da saída;
+- linha de comando impressa na saída (`mysql -pX`, `curl -u ana:X`) não é interpretada como a do próprio plano;
 - senha de várias palavras sem aspas, ou com aspas que não fecham, só tem a primeira palavra reconhecida com certeza
   (`password: MEIO FIM`).
 """
@@ -602,9 +604,10 @@ _CREDENCIAL_CURTA = {
 }
 # No curl, o valor destas opções é obrigatório, mesmo quando parece outra opção.
 _CURL = {
+    "b": "curl_cookie", "cookie": "curl_cookie",
     **dict.fromkeys(("u", "U", "E", "user", "proxy-user", "cert", "proxy-cert"), "curl_usuario"),
     **dict.fromkeys((
-        "b", "cookie", "pass", "proxy-pass", "tlspassword", "proxy-tlspassword", "oauth2-bearer"
+        "pass", "proxy-pass", "tlspassword", "proxy-tlspassword", "oauth2-bearer"
     ), "curl_segredo"),
     **dict.fromkeys((
         "x", "proxy", "preproxy", "proxy1.0", "socks4", "socks4a", "socks5", "socks5-hostname"
@@ -646,7 +649,7 @@ _ENVOLTORIOS = {
 }
 
 
-def _registrar(valor, trocas):
+def _registrar(valor, trocas, *, cookie=False):
     variantes = re.findall(r"=([^;&,\s]+)", valor)
     if _MASCARA not in valor:
         if valor:
@@ -656,6 +659,9 @@ def _registrar(valor, trocas):
             valor.rstrip(")]}").strip("\"'"), urllib.parse.unquote(valor),
             urllib.parse.quote(valor, safe=""),
         ]
+        # Cada palavra de uma senha com espaços pode reaparecer sozinha; em cookie, `Path` e `Secure` são atributos.
+        if not cookie or ";" not in valor:
+            variantes += valor.split()
     for variante in variantes:
         if len(variante) >= 4 and _MASCARA not in variante:
             trocas.setdefault(variante, _MASCARA)
@@ -679,7 +685,9 @@ def _ocultar_argumento(arg, trocas):
     return _MASCARA if any(4 <= len(chave) < 8 and chave in resto for chave in trocas) else publico
 
 
-_RESULTADO = re.compile(r"(?i)\s*(?:pass(?:ed)?|fail(?:ed)?|errors?|skipped|ok|true|false|none|null|\d{1,5})[.,;:)\]}]?\s*")
+_RESULTADO = re.compile(
+    r"(?i)\s*(?:pass(?:ed)?|fail(?:ed)?|errors?|skipped|ok|true|false|none|null|\d{1,5})[.,;:)\]}]?\s*"
+)
 
 
 def _coletar_segredos(texto, segredos):
@@ -738,10 +746,11 @@ def _mascarar_texto(texto, trocas, saida=False, ambiguos=None):
             or ("nome" not in grupos and m.string.endswith("--", 0, m.start()))
         )
         destino = trocas if explicita or ambiguos is None else ambiguos
-        _registrar(valor, destino)
-        if saida and grupos.get("aspas"):
+        cookie = "cookie" in grupos or grupos.get("nome", "").lower().endswith("cookie")
+        _registrar(valor, destino, cookie=cookie)
+        if saida and grupos.get("aspas") and not (cookie and ";" in valor):
             for palavra in valor.split():
-                if explicita or len(palavra) >= 4:
+                if len(palavra) >= 4 or (explicita and any(c.isalnum() for c in palavra)):
                     _registrar(palavra, destino)
         inicio = m.start("valor") - m.start()
         return m[0][:inicio] + _MASCARA + m[0][inicio + len(valor):]
@@ -815,7 +824,7 @@ def _mascarar_livre(arg, trocas):
             break
         inicio = m.end()
         if _chave_sensivel(nome, arg[inicio:]):
-            _registrar(arg[inicio:], trocas)
+            _registrar(arg[inicio:], trocas, cookie=nome.lower().endswith("cookie"))
             return arg[:inicio] + _MASCARA
     if re.search(r"\s", arg):
         return _mascarar_shell(arg, trocas)
@@ -836,8 +845,8 @@ def _usuario(valor, trocas, programa):
 
 
 def _valor_curl(valor, tipo, trocas):
-    if tipo == "curl_segredo":
-        _registrar(valor, trocas)
+    if tipo in ("curl_segredo", "curl_cookie"):
+        _registrar(valor, trocas, cookie=tipo == "curl_cookie")
         return _MASCARA
     if tipo == "curl_proxy":
         # Sem separar o protocolo, `http://ana@host` pareceria `usuario:senha@host`.
@@ -899,7 +908,7 @@ def _mascarar_argv(argv, trocas):
             elif modo == "proprio" or (modo == "incerto" and re.fullmatch(r"\d{1,5}", arg)):
                 novo = _mascarar_livre(arg, trocas)
             else:
-                _registrar(arg, trocas)
+                _registrar(arg, trocas, cookie=modo == "segredo" and saida[-1].lower().endswith("cookie"))
                 novo = _MASCARA
         elif arg == "--":
             posicao = True

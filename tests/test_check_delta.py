@@ -538,3 +538,17 @@ def test_gate_senha_pontuada_ou_composta(tmp_path, canal, senha, trecho):
     texto = f"valor {trecho}"
     resultados = _gate_saidas(tmp_path, [texto, f'password="{senha}"', texto], canal)
     assert resultados[0][canal] == resultados[2][canal] == "valor [REDACTED]"
+
+
+@pytest.mark.parametrize("args, visivel", [
+    (["--password=alpha EXEMPLO9"], False), (["--password", "alpha; EXEMPLO9"], False),
+    (["-H", "Cookie: sid=ZEBRA9999; Path=/; EXEMPLO9"], True),
+])
+def test_gate_palavras_da_senha_do_comando_somem_dos_outros(tmp_path, args, visivel):
+    gate = _quality_gate()
+    plano = gate.novo_plano(tmp_path)
+    plano["checks"]["unit"]["commands"] = [[sys.executable, "-c", "print('v EXEMPLO9 f')"], ["curl", *args, "h"]]
+    unit = gate.executar_plano(plano)["checks"]["unit"]
+    esperado = "v EXEMPLO9 f" if visivel else "v [REDACTED] f"
+    assert unit["command_results"][0]["stdout"].strip() == esperado
+    assert "ZEBRA9999" not in json.dumps(unit)
