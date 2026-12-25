@@ -18,14 +18,14 @@ Em toda mudança que altera código, configuração executável, contrato, dados
 5. registre métricas e evidências;
 6. execute `verify` e só então informe a conclusão.
 
-O runner local é:
+O runner fica na raiz do repositório. A partir de `adapters/zcode`:
 
 ```bash
-python3 scripts/quality_gate.py prepare --root . --output quality-gate.json
+python3 ../../scripts/quality_gate.py prepare --root . --output quality-gate.json
 # preencher o plano com os comandos e cenários da mudança
-python3 scripts/quality_gate.py run --plan quality-gate.json \
+python3 ../../scripts/quality_gate.py run --plan quality-gate.json \
   --output quality-gate-result.json
-python3 scripts/quality_gate.py verify --report quality-gate-result.json
+python3 ../../scripts/quality_gate.py verify --report quality-gate-result.json
 ```
 
 Os comandos do plano são sempre listas `argv`, por exemplo
