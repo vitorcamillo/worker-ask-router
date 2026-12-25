@@ -208,18 +208,19 @@ def test_run_wrapper_define_opencode_ask_wait_20(tmp_path, monkeypatch):
 
 
 def test_run_wrapper_marca_sessao_como_automacao(tmp_path, monkeypatch):
-    """Worker é automação para o ai-memory: a spec não entra no perfil do usuário."""
+    """Worker é automação para o ai-memory: fica fora da memória; a origem é a reserva."""
     monkeypatch.setenv("AI_MEMORY_SESSION_ORIGIN", "interactive")
+    monkeypatch.setenv("AI_MEMORY_CAPTURE_OWNER", "")
     recorder = tmp_path / "rec.py"
-    recorder.write_text("import os, sys\nsys.stdout.write(os.environ.get('AI_MEMORY_SESSION_ORIGIN', ''))\n")
+    recorder.write_text("import os, sys\nsys.stdout.write(os.environ.get('AI_MEMORY_SESSION_ORIGIN', '') + '|' + os.environ.get('AI_MEMORY_CAPTURE_OWNER', ''))\n")
     rc, out, _err, _timed_out = wr.run_wrapper([sys.executable, str(recorder)],
                                                str(tmp_path), b"x", 30)
     assert rc == 0
-    assert out == b"automation"
+    assert out == b"automation|worker-ask"
 
 
 @pytest.mark.e2e
-def test_run_wrapper_persiste_origem_no_ai_memory(tmp_path, monkeypatch):
+def test_run_wrapper_nao_grava_sessao_no_ai_memory(tmp_path, monkeypatch):
     cli = shutil.which("ai-memory")
     if not cli:
         pytest.skip("Integração requer ai-memory instalado")
@@ -237,10 +238,11 @@ def test_run_wrapper_persiste_origem_no_ai_memory(tmp_path, monkeypatch):
     except PermissionError:
         pytest.skip("Ambiente bloqueia sockets locais do ai-memory")
     bind = f"127.0.0.1:{address[1]}"
-    argv_server = [cli, "serve", "--transport", "http", "--bind", bind]
+    # --no-watcher: o servidor de teste não vigia a wiki nem depende de folga de inotify.
+    argv_server = [cli, "serve", "--transport", "http", "--no-watcher", "--bind", bind]
     with subprocess.Popen(argv_server, cwd=tmp_path) as server:
         try:
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 30  # máquina carregada: a subida passa de 10 s
             while server.poll() is None and time.monotonic() < deadline:
                 try:
                     with socket.create_connection(address, timeout=0.2):
@@ -256,9 +258,17 @@ def test_run_wrapper_persiste_origem_no_ai_memory(tmp_path, monkeypatch):
                     "--server-url", f"http://{bind}"]
             rc, _, _, timed_out = wr.run_wrapper(argv, str(tmp_path), event.encode(), 30)
             assert rc == 0 and not timed_out
+            # Controle: o mesmo hook sem o dono grava, e com a origem de reserva.
+            controle = {**os.environ, "AI_MEMORY_SESSION_ORIGIN": "automation"}
+            pasta = tmp_path / "controle"
+            pasta.mkdir()
+            evento = json.dumps({"session_id": "controle", "cwd": str(pasta)})
+            subprocess.run(argv, input=evento.encode(), env=controle, cwd=tmp_path,
+                           timeout=30, check=True)
             db = data / "db" / "memory.sqlite"
             with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
-                assert conn.execute("SELECT origin FROM sessions").fetchall() == [("automation",)]
+                gravadas = conn.execute("SELECT cwd, origin FROM sessions").fetchall()
+            assert gravadas == [(str(pasta), "automation")]
         finally:
             server.kill()
 

@@ -93,6 +93,7 @@ record = {
     "tmpdir": os.environ.get("TMPDIR"),
     "shell_prefix": os.environ.get("CLAUDE_CODE_SHELL_PREFIX"),
     "anthropic_env": {k: v for k, v in os.environ.items() if k.startswith("ANTHROPIC_")},
+    "ai_memory_env": {k: v for k, v in os.environ.items() if k.startswith("AI_MEMORY_")},
 }
 with open(os.path.join(cap, name + "." + str(index) + ".json"), "w", encoding="utf-8") as fh:
     json.dump(record, fh, ensure_ascii=False, indent=1)
@@ -803,6 +804,22 @@ class CodexAskContratoTest(WrapperTestBase):
             self.assertTrue(prompt.endswith(task))
 
 
+AI_MEMORY_FORA = {"AI_MEMORY_CAPTURE_OWNER": "worker-ask", "AI_MEMORY_SESSION_ORIGIN": "automation"}
+
+
+class AiMemoryForaDaMemoriaTest(WrapperTestBase):
+    """Worker/revisor headless não grava nem recebe memória, mesmo chamado sem o roteador."""
+
+    def test_wrappers_desligam_a_captura_do_agente(self):
+        herdado = {"AI_MEMORY_CAPTURE_OWNER": "", "AI_MEMORY_SESSION_ORIGIN": "interactive"}
+        for wrapper, cli in (("codex-ask", "codex"), ("claude-ask", "claude")):
+            with self.subTest(wrapper=wrapper):
+                proc = self.run_wrapper(wrapper, ["--cwd", self.cwd, "tarefa"], extra_env=herdado)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                visto = self.captures(cli)[0]["ai_memory_env"]
+                self.assertEqual({k: visto.get(k) for k in AI_MEMORY_FORA}, AI_MEMORY_FORA)
+
+
 class ClaudeAskContratoTest(WrapperTestBase):
     def test_plan_padrao_permissoes_e_contrato(self):
         task = "tarefa exemplo claude"
@@ -888,6 +905,9 @@ class ClaudeAskContratoTest(WrapperTestBase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         capturas = self.captures_in(qa_cap, "claude")
         self.assertEqual(len(capturas), 2)
+        for captura in capturas:  # sonda e tarefa: nenhuma das duas entra no ai-memory
+            visto = captura["ai_memory_env"]
+            self.assertEqual({k: visto.get(k) for k in AI_MEMORY_FORA}, AI_MEMORY_FORA)
         self.assertEqual(self.flag(capturas[0]["argv"], "--model"), "haiku")
         self.assertRegex(capturas[0]["argv"][-1], r"exatamente o comando: : qa-sonda-[0-9a-f]{16} \.")
         self.assertNotIn("qa-sonda-", capturas[1]["argv"][-1])

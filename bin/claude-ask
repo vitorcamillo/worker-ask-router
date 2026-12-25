@@ -133,7 +133,7 @@ if [ "$mode" = qa ]; then
       exit 75
     fi
     (cd "$cwd" && env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_SHELL_PREFIX \
-      CLAUDE_ASK_WORKER=1 AI_MEMORY_SESSION_ORIGIN=automation CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 "${qa_env[@]}" \
+      CLAUDE_ASK_WORKER=1 AI_MEMORY_CAPTURE_OWNER=worker-ask AI_MEMORY_SESSION_ORIGIN=automation CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 "${qa_env[@]}" \
       strace -f -ff -qq -s 131072 -e trace=execve -o "$qa_trace/t" -- \
       timeout 300 "${qa_sandbox[@]}" claude -p --model haiku --permission-mode default --tools Bash \
       --allowedTools Bash --mcp-config '{"mcpServers":{}}' --strict-mcp-config \
@@ -192,7 +192,7 @@ log="$(mktemp)"; err="$(mktemp)"; trap 'rm -f "$log" "$err"' EXIT
 # Garante o caminho nativo (assinatura via app oficial), nunca um proxy.
 # Advisor desligado: worker/revisor headless nunca consulta outro modelo por fora
 # (relê a conversa sem cache; ver § Claude: workers e exceções).
-cd "$cwd" && env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_SHELL_PREFIX CLAUDE_ASK_WORKER=1 AI_MEMORY_SESSION_ORIGIN=automation \
+cd "$cwd" && env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_SHELL_PREFIX CLAUDE_ASK_WORKER=1 AI_MEMORY_CAPTURE_OWNER=worker-ask AI_MEMORY_SESSION_ORIGIN=automation \
   CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 ${qa_env[@]+"${qa_env[@]}"} \
   timeout 1200 ${qa_sandbox[@]+"${qa_sandbox[@]}"} claude -p ${model:+--model "$model"} ${effort:+--effort "$effort"} --permission-mode "$perm" ${only_tools:+--tools "$only_tools"} ${com_tools:+--allowedTools "$com_tools"} ${sem_tools:+--disallowedTools "$sem_tools"} ${mcp_config:+--mcp-config "$mcp_config" --strict-mcp-config} -- "$prompt" </dev/null >"$log" 2>"$err"
 rc=$?
