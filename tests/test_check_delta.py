@@ -550,6 +550,8 @@ def test_gate_senha_pontuada_ou_composta(tmp_path, canal, senha, trecho):
     (["--cookie", "sid=ZEBRA9999; priority=X"], "X -", "[REDACTED] -"),
     (["--cookie", "sess=uid=ana&tok=SEGREDO99"], "SEGREDO99", "[REDACTED]"),
     (["--cookie", "sid=ZEBRA9999,resto; b=c"], "ZEBRA9999", "[REDACTED]"),
+    (["--cookie", "sid=ALFA9999&b=BETA9999=="], "ALFA9999 BETA9999", "[REDACTED] [REDACTED]"),
+    (["--cookie", "sid=ALFA9999%26b%3DBETA9999"], "ALFA9999 BETA9999", "[REDACTED] [REDACTED]"),
     (["--cookie", "a=AAAA1111, b=BBBB2222"], "AAAA1111 BBBB2222", "[REDACTED] [REDACTED]"),
     (["--cookie", "theme=1; x=-; y=/"], "1 passed - a / b", "[REDACTED] passed - a / b"),
     (["-H", "Set-Cookie: sid=ZEBRA9999; Path=/admin; Priority=High"], "ZEBRA9999 /admin High", "[REDACTED] /admin High"),
@@ -565,6 +567,28 @@ def test_gate_partes_de_set_cookie_na_saida(tmp_path):
     linha = "Set-Cookie: sid=ZEBRA9999,resto&tok=SEGREDO99; Path=/admin"
     resultados = _gate_saidas(tmp_path, [texto, linha, texto], "stdout")
     assert resultados[0]["stdout"] == resultados[2]["stdout"] == "[REDACTED] [REDACTED] /admin"
+
+
+@pytest.mark.parametrize("canal", ["stdout", "stderr"])
+@pytest.mark.parametrize("cookie", [
+    'sid=ALFA9999%26"BETA9999=="', 'sid=ALFA9999%2C"BETA9999=="%2Cc=X', 'sid="ALFA9999=="%26b="BETA9999=="',
+    "sid='ALFA9999'%2Cb='BETA9999'", 'sid="ALFA9999"%3Bb="BETA9999"', 'sid="ALFA9999"%20b="BETA9999"',
+    'sid%3D"ALFA9999"&b%3D"BETA9999"', "sid=ALFA9999&b='BETA9999'",
+])
+def test_gate_cookie_com_separador_codificado_e_aspas(tmp_path, canal, cookie):
+    texto = "ALFA9999 BETA9999"
+    resultados = _gate_saidas(tmp_path, [texto, f"Cookie: {cookie}\ncontinua", texto], canal)
+    assert resultados[0][canal] == resultados[2][canal] == "[REDACTED] [REDACTED]"
+    assert "9999" not in resultados[1][canal]
+    assert resultados[1][canal].endswith("\ncontinua")
+
+
+def test_gate_oculta_antes_de_cortar_a_saida(tmp_path):
+    texto = "DEMO9999" + " " * 1996
+    resultados = _gate_saidas(tmp_path, [texto, 'password="alpha DEMO9999"', texto], "stdout")
+    for item in (resultados[0], resultados[2]):
+        assert len(item["stdout"]) == 2000
+        assert "9999" not in item["stdout"]
 
 
 @pytest.mark.parametrize("args, visivel", [

@@ -11,7 +11,7 @@ Credenciais viram `[REDACTED]` no relatório. Limites conhecidos e aceitos:
   opção `--` ou de senha citada com várias palavras, não é ocultado nos outros comandos (`test_token: ok`);
 - palavra com menos de 4 caracteres de uma senha com espaços só é ocultada nos outros comandos se veio da saída;
 - senha sem espaços some inteira, não por pedaços: o `EXEMPLO9` de `alpha/EXEMPLO9` sozinho continua visível, porque
-  ocultar pedaços apagaria os nomes de pasta de `SENHA=/run/secrets/db`;
+  ocultar pedaços apagaria os nomes de pasta de `SENHA=/run/secrets/db`. Em cookie, os trechos entre `&` e `,` somem;
 - sinal solto de uma senha citada ou de um cookie (`-`, `/`) não é ocultado para preservar separadores;
 - valores curtos de cookies, como `1` ou `X`, também ocultam números ou palavras iguais isolados em outras saídas;
 - linha de comando impressa na saída (`mysql -pX`, `curl -u ana:X`) não é interpretada como a do próprio plano;
@@ -406,7 +406,10 @@ _SENHA_NUMERADA = re.compile(
 )
 
 
-def _redigir(texto: str, limite: int = 2000) -> str:
+_LIMITE_SAIDA = 2000
+
+
+def _redigir(texto: str, limite: int | None = _LIMITE_SAIDA) -> str:
     # A senha pode começar antes da URL e seguir depois dela: nenhum trecho dessa saída é seguro.
     if _tem_url_ambigua(texto):
         return _MASCARA
@@ -420,7 +423,7 @@ def _redigir(texto: str, limite: int = 2000) -> str:
         r"\b(?:xox[bpars]|xapp|AKIA|ASIA)[A-Za-z0-9\-_]{10,}\b", "[REDACTED]", texto
     )
     texto = _SENHA_NUMERADA.sub(r"\1[REDACTED]", texto)
-    return texto[-limite:]
+    return texto if limite is None else texto[-limite:]
 
 
 def _evidencia_existe(relatorio: dict[str, Any], check: dict[str, Any], item: Any) -> bool:
@@ -653,6 +656,79 @@ _ENVOLTORIOS = {
 }
 
 
+def _partes_cookie(conteudo):
+    """Valor inteiro e fragmentos separados por &, vírgula, ponto e vírgula ou espaço codificado."""
+    partes = set()
+    valores = {conteudo, urllib.parse.unquote(conteudo)}
+    if "%20" in conteudo:
+        valores.update(urllib.parse.unquote(parte) for parte in conteudo.split("%20"))
+    for valor in valores:
+        partes.add(valor)
+        for variante in {valor, re.sub(r"""[\\"']""", "", valor)}:
+            for trecho in re.split("[&,;]", variante):
+                for _ in range(4):  # `a=b=c`: com limite, para o custo não crescer com o quadrado do texto.
+                    partes.add(trecho)
+                    trecho = trecho.partition("=")[2]
+    partes = {parte.strip() for parte in partes}
+    partes |= {parte.strip("\\\"' ") for parte in partes}
+    partes |= {parte.rstrip("=") for parte in partes}
+    # Um sinal solto apagaria os separadores das outras saídas.
+    return {p for p in partes if (len(p) > 1 or p.isalnum()) and p.strip("=") and _MASCARA not in p}
+
+
+_COOKIE = re.compile(r"""(?i)(?P<antes>\\{0,16}["'])?(?P<nome>(?:set-)?cookie)(?P<fecha>\\{0,16}["'])?\s*:\s*(?P<abre>\\{0,16}["'])?""")
+# Apóstrofo dentro de palavra (`don't`) não abre aspas.
+_ASPA = re.compile(r"""\\.|(?<!\w)'|'(?!\w)|["\n]""")
+_SEPARA_COOKIE = "(?:[=&,;]|%(?:26|2[cC]|3[bBdD]|20))"
+
+
+def _valor_cookie(aspa):
+    """Fim do cookie: a aspa em volta do cabeçalho ou, sem ela, o fim da linha."""
+    if not aspa:
+        return re.compile(r"[^\r\n]+")
+    q = aspa[-1]
+    if len(aspa) > 1:
+        return re.compile(rf"(?:\\{{{len(aspa)},32}}{q}|(?!{re.escape(aspa)})[^\r\n])+")
+    # Aspa igual dentro do valor só conta se fechar antes de outro separador: em `sid=A==" -H "X"` ela encerra o cookie.
+    return re.compile(
+        rf"(?:{_SEPARA_COOKIE}[ \t]*{q}[^{q}\r\n]*{q}(?=[ \t]*(?:{_SEPARA_COOKIE}|[{q}\r\n]|$))|\\[^\r\n]|[^\r\n{q}])+"
+    )
+
+
+_VALOR_COOKIE = {}
+
+
+def _mascarar_cookies(texto, trocas, ambiguos):
+    partes, fim, lido, aberta = [], 0, 0, ""
+    for m in _COOKIE.finditer(texto):
+        if m.start() < fim:
+            continue
+        for aspa in _ASPA.finditer(texto, lido, m.start("nome")):
+            if aspa[0] == "\n":
+                aberta = ""
+            elif len(aspa[0]) == 1 and aberta in ("", aspa[0]):
+                aberta = "" if aberta else aspa[0]
+        lido = inicio = m.end()
+        if m["fecha"] and m["abre"]:
+            aspa = m["abre"]
+        else:
+            aspa = "" if m["fecha"] else m["antes"] or aberta
+            inicio -= len(m["abre"] or "")
+        if aspa not in _VALOR_COOKIE:
+            _VALOR_COOKIE[aspa] = _valor_cookie(aspa)
+        valor = _VALOR_COOKIE[aspa].match(texto, inicio)
+        if not valor:
+            continue
+        explicita = texto[max(m.start() - 1, 0):m.start()] in ("?", "&") or texto.endswith("--", 0, m.start())
+        _registrar(
+            valor[0], trocas if explicita or ambiguos is None else ambiguos,
+            cookie=True, set_cookie=m["nome"].lower() == "set-cookie",
+        )
+        partes += [texto[fim:inicio], _MASCARA]
+        fim = lido = valor.end()
+    return "".join(partes) + texto[fim:]
+
+
 def _registrar(valor, trocas, *, cookie=False, set_cookie=False):
     campos = valor.split(";") if cookie else [valor]
     # Também há valores de Set-Cookie sem cabeçalho nos argumentos do curl.
@@ -661,15 +737,15 @@ def _registrar(valor, trocas, *, cookie=False, set_cookie=False):
     )
     variantes = []
     for i, campo in enumerate(campos):
-        nome, _, conteudo = campo.partition("=")
+        nome, *resto = re.split("=|%3[dD]" if cookie else "=", campo, maxsplit=1)
         if atributos and i and nome.strip().lower() in {
             "path", "domain", "expires", "max-age", "samesite", "priority",
         }:
             continue
         if cookie:
-            conteudo = conteudo.strip()
-            if (len(conteudo) > 1 or conteudo.isalnum()) and _MASCARA not in conteudo:
-                trocas.setdefault(conteudo, _MASCARA)
+            for parte in _partes_cookie("".join(resto)):
+                trocas.setdefault(parte, _MASCARA)
+            variantes += "".join(resto).split()
         variantes.extend(re.findall(r"=([^;&,\s]+)", campo))
     if _MASCARA not in valor:
         if valor:
@@ -746,7 +822,7 @@ def _mascarar_texto(texto, trocas, saida=False, ambiguos=None):
     def substituir(m):
         valor = m["valor"]
         grupos = m.groupdict()
-        if (_MASCARA in valor and "cookie" not in grupos) or (
+        if _MASCARA in valor or (
             "nome" in grupos and not _chave_sensivel(m["nome"], valor)
         ):
             return m[0]
@@ -761,7 +837,7 @@ def _mascarar_texto(texto, trocas, saida=False, ambiguos=None):
             if _PASS_TESTE.fullmatch(m.string, inicio_linha, m.start("valor")):
                 return m[0]
         # Só a origem desta captura pode confirmar uma credencial.
-        # Os padrões de Authorization e Cookie começam depois do "--".
+        # O padrão de Authorization começa depois do "--".
         explicita = (
             m[0].startswith("://") or anterior in "?&"
             or (grupos.get("aspas") and not _RESULTADO.fullmatch(valor))
@@ -769,8 +845,8 @@ def _mascarar_texto(texto, trocas, saida=False, ambiguos=None):
             or ("nome" not in grupos and m.string.endswith("--", 0, m.start()))
         )
         destino = trocas if explicita or ambiguos is None else ambiguos
-        cookie = "cookie" in grupos or grupos.get("nome", "").lower().endswith("cookie")
-        set_cookie = (grupos.get("cookie") or grupos.get("nome", "")).lower().endswith("set-cookie")
+        cookie = grupos.get("nome", "").lower().endswith("cookie")
+        set_cookie = grupos.get("nome", "").lower().endswith("set-cookie")
         _registrar(valor, destino, cookie=cookie, set_cookie=set_cookie)
         if saida and grupos.get("aspas") and not (cookie and ";" in valor):
             palavras = valor.split()
@@ -797,7 +873,7 @@ def _mascarar_texto(texto, trocas, saida=False, ambiguos=None):
         r"""://[^:/@\s'"]*:(?P<valor>[^/\s'"]+|(?!\d{1,5}/)(?=.{1,4096}@)[^@\s'"]{1,4096})@""",
         r"""://(?P<valor>[^:/@\s'"]{20,})@""",
         r"""(?i)(?:authorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token|digest|apikey)\s+)?|\bbearer\s+)(?P<valor>[^\s'";,]+)""",
-        r"""(?i)(?P<cookie>(?:set-)?cookie)["']?\s*:\s*["']?(?P<valor>[^\r\n"']+)""",
+        None,  # Cookie: tem fim próprio, ver `_mascarar_cookies`.
         r"""(?<![\w.+/-])(?P<nome>[\w.+/-]*(?i:pass|passwords?[123]?|passwd|passphrase|senha|secret|token|cookie|credentials?|key|pwd))"""
         r"""["']?\s*[:=](?!//)\s*(?P<aspas>["'])?(?P<valor>(?(aspas)(?:\\.|[^\\])*?|[^\s&;,"']+))(?(aspas)(?P=aspas))""",
         r"\b(?P<valor>(?:(?:sk[_-]|gh[pousr]_|github_pat_|glpat-)[\w-]{12,}|(?:xox[bpars]|xapp|AKIA|ASIA)[\w-]{10,}))",
@@ -809,7 +885,7 @@ def _mascarar_texto(texto, trocas, saida=False, ambiguos=None):
             substituir(m)
     texto = _SENHA_NUMERADA.sub(numerada, texto)
     for padrao in padroes:
-        texto = re.sub(padrao, substituir, texto)
+        texto = re.sub(padrao, substituir, texto) if padrao else _mascarar_cookies(texto, trocas, ambiguos)
     return texto
 
 
@@ -1072,17 +1148,19 @@ def _comandos_publicos(comandos, gerais, coleta=False):
     return [publicar(item) for item in comandos]
 
 
-def _saidas_publicas(argv, stdout, stderr, trocas):
+def _saidas_publicas(argv, stdout, stderr, trocas, limite=_LIMITE_SAIDA):
     """URL ambígua no comando ou em uma das saídas oculta o argv e as duas saídas."""
     if argv == [_MASCARA] or any(map(_tem_url_ambigua, (stdout, stderr))):
         return {"argv": [_MASCARA], "stdout": _MASCARA, "stderr": _MASCARA}
-    return {"stdout": _redigir(_ocultar(stdout, trocas)), "stderr": _redigir(_ocultar(stderr, trocas))}
+    return {"stdout": _redigir(_ocultar(stdout, trocas), limite), "stderr": _redigir(_ocultar(stderr, trocas), limite)}
 
 
 def _executar_comando(command: list[str], root: Path, timeout: float, trocas=None, segredos_saida=None) -> dict[str, Any]:
     inicio = time.monotonic()
     trocas = dict(trocas or {})
     base: dict[str, Any] = {"argv": _argv_publico(command, trocas)}
+    # No plano, só cortar depois de ocultar segredos descobertos em comandos posteriores.
+    limite = None if segredos_saida is not None else _LIMITE_SAIDA
     try:
         # start_new_session cria um grupo próprio para o comando: no timeout o
         # killpg derruba também os netos (forks do Maven/PIT), não só o filho direto.
@@ -1124,12 +1202,12 @@ def _executar_comando(command: list[str], root: Path, timeout: float, trocas=Non
             base.update(
                 returncode=None,
                 error=f"timeout após {timeout:.1f}s",
-                **_saidas_publicas(base["argv"], stdout or "", stderr or "", trocas),
+                **_saidas_publicas(base["argv"], stdout or "", stderr or "", trocas, limite),
             )
         else:
             base.update(
                 returncode=processo.returncode,
-                **_saidas_publicas(base["argv"], stdout, stderr, trocas),
+                **_saidas_publicas(base["argv"], stdout, stderr, trocas, limite),
             )
         if segredos_saida is not None:
             for texto in (stdout, stderr):
@@ -1249,10 +1327,15 @@ def executar_plano(
             elif "evidence" in check:
                 check["evidence"] = ocultar_saidas(check["evidence"])
             for resultado in check["command_results"]:
-                for campo in ("argv", "stdout", "stderr", "error"):
+                for campo in ("argv", "error"):
                     if campo in resultado:
                         ocultar = _ocultar_argumento if campo == "argv" else _ocultar
                         resultado[campo] = ocultar_saidas(resultado[campo], ocultar)
+    for check in relatorio["checks"].values():
+        for resultado in check["command_results"]:
+            for campo in ("stdout", "stderr"):
+                if campo in resultado:
+                    resultado[campo] = _ocultar(resultado[campo], segredos_saida)[-_LIMITE_SAIDA:]
     return relatorio
 
 
