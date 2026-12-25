@@ -438,7 +438,7 @@ def _copiar_estagio(root: Path, source: str, testes: list[str], estagio: Path) -
         if not rel or rel in vistos:
             continue
         vistos.add(rel)
-        origem = root / rel
+        origem = _resolver(root, rel)
         if not origem.exists():
             continue
         if origem.is_dir():

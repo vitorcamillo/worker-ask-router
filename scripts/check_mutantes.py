@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -43,10 +45,18 @@ def _dentro(base: Path, rel: str) -> Path:
 
 
 def _copiar(root: Path, caminhos: list[str], estagio: Path) -> None:
+    def ignorar(pasta, nomes):
+        ignorados = _IGNORAR(pasta, nomes)
+        for nome in set(nomes) - ignorados:
+            entrada = Path(pasta) / nome
+            if entrada.is_symlink():
+                _dentro(root, str(entrada))
+        return ignorados
+
     for rel in caminhos:
         origem, destino = _dentro(root, rel), _dentro(estagio, rel)
         if origem.is_dir():
-            shutil.copytree(origem, destino, ignore=_IGNORAR, dirs_exist_ok=True)
+            shutil.copytree(origem, destino, ignore=ignorar, dirs_exist_ok=True)
         elif origem.is_file():
             destino.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(origem, destino)
@@ -102,11 +112,17 @@ def main(argv: list[str] | None = None) -> int:
                 shutil.copytree(estagio, copia, dirs_exist_ok=True)
                 if item is not None:
                     (copia / item["caminho"]).write_bytes(item["mutado"])
-                try:
-                    return subprocess.run(comando, cwd=copia / cwd, env=_ambiente(), capture_output=True,
-                                          text=True, timeout=args.timeout, check=False)
-                except subprocess.TimeoutExpired:
-                    return None
+                with subprocess.Popen(comando, cwd=copia / cwd, env=_ambiente(), start_new_session=True,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+                    try:
+                        saida, erros = proc.communicate(timeout=args.timeout)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        return None
+                    return subprocess.CompletedProcess(comando, proc.returncode, saida, erros)
 
         try:
             base = rodar()
