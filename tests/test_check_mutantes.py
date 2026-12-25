@@ -10,6 +10,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "check_mutantes.py"
 _SPEC = importlib.util.spec_from_file_location("check_mutantes", SCRIPT)
@@ -68,6 +70,14 @@ def test_sobrevivente_reprova_e_e_listado(tmp_path):
     assert _rodar(root, "--min", "50.01", *MATA, *VIVE).returncode == 1
 
 
+def test_arquivo_residual_nao_mata_mutantes(tmp_path):
+    root = _projeto(tmp_path)
+    comando = [sys.executable, "-c", "from pathlib import Path; Path('residuo').touch(exist_ok=False)"]
+    proc = _rodar(root, *MATA, *VIVE, comando=comando)
+    assert proc.returncode == 1, proc.stderr
+    assert json.loads(proc.stdout)["sobreviventes"] == 2
+
+
 def test_base_vermelha_nao_conta_como_morte(tmp_path):
     root = _projeto(tmp_path)
     falha = ["sh", "-c", "echo saida da base; exit 3"]
@@ -87,6 +97,18 @@ def test_tempo_esgotado_na_base_e_infra_e_no_mutante_e_morte(tmp_path):
     lento = ["sleep", "60"]
     proc = _rodar(root, "--timeout", "1", *MATA, comando=lento)
     assert (proc.returncode, "base vermelha" in proc.stderr) == (2, True)
+
+
+def test_timeout_encerra_descendente(tmp_path):
+    root = _projeto(tmp_path)
+    trava = root / "trava"
+    comando = ["sh", "-c", 'exec 9>"$1"; flock -x 9 || exit 1; sleep 4 & echo pronto >&9; wait',
+               "teste", str(trava)]
+    proc = _rodar(root, "--timeout", "1", *MATA, comando=comando)
+    assert proc.returncode == 2
+    assert trava.read_text().strip() == "pronto"
+    # O sleep herda o descritor e mantém a trava enquanto estiver vivo.
+    subprocess.run(["flock", "-w", "1", str(trava), "true"], check=True, timeout=3)
 
 
 def test_trecho_ausente_repetido_igual_ou_fora_da_copia_e_erro(tmp_path):
@@ -123,6 +145,23 @@ def test_copy_aceita_arquivo_e_ignora_pastas_geradas(tmp_path):
     so_o_arquivo = ["sh", "-c", 'test "$(ls)" = mod.py']
     (root / "pkg" / "extra.py").write_text("x = 1\n", encoding="utf-8")
     assert _rodar(root, "--min", "0", *VIVE, comando=so_o_arquivo, copia="pkg/mod.py").returncode == 0
+
+
+@pytest.mark.parametrize("copia,diretorio", [("pkg", False), ("pkg", True), ("", False)])
+def test_recusa_link_externo(tmp_path, copia, diretorio):
+    root = tmp_path / "repo"
+    root.mkdir()
+    _projeto(root)
+    fora = tmp_path / "fora"
+    fora.mkdir()
+    (fora / "arquivo").write_text("externo")
+    (root / "pkg" / "link").symlink_to(fora if diretorio else fora / "arquivo")
+    if not copia:
+        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=60)
+        subprocess.run(["git", "-C", str(root), "add", "pkg"], check=True, timeout=60)
+    proc = _rodar(root, *MATA, copia=copia)
+    assert proc.returncode == 2, proc.stderr
+    assert not (root / "target").exists()
 
 
 def test_sem_copy_usa_os_arquivos_do_git(tmp_path):
