@@ -163,6 +163,14 @@ def test_gate_url_com_aspa_interna(aspa, senha, atribuicao, sufixo):
     assert saida == f"https://u:{gate._MASCARA}"
 
 
+@pytest.mark.parametrize("senha", ["parte RESTO", r'parte\" meio RESTO'])
+def test_gate_url_com_senha_entre_aspas_escapadas_em_json(senha):
+    gate = _quality_gate()
+    comando = f'https://u:abc@host;--password1="{senha}"'
+    saida = gate._redigir(json.dumps({"cmd": comando, "status": "ok"}))
+    assert json.loads(saida) == {"cmd": "https://u:" + gate._MASCARA, "status": "ok"}
+
+
 def test_gate_url_ambigua_em_json_compacto():
     # A sequência de aspas e vírgula também pode integrar a senha. Sacrifica o campo vizinho.
     gate = _quality_gate()

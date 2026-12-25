@@ -329,7 +329,9 @@ def _mascarar_url_ambigua(texto, trocas, aspas=False):
         return re.sub(r"""://([^\s'"]+)""", lambda m: substituir(m[1]), texto)
 
     # Valor entre aspas logo após a opção vai até a aspa que fecha, mesmo com espaços.
-    citado = r"""(?i:password)[123][ \t]*[:=][ \t]*(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|'[^'\n]*')"""
+    # Em JSON, \" delimita o valor e \\\" representa uma aspa interna.
+    citado_json = r'\\"(?:\\{3}"|\\[^"\n]|[^"\\\n])*\\"'
+    citado = rf"""(?i:password)[123][ \t]*[:=][ \t]*(?:{citado_json}|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|'[^'\n]*')"""
 
     def mascarar_trecho(m):
         # A aspa pode integrar a senha: oculta até o espaço, menos a aspa e a pontuação que fecham o trecho.
