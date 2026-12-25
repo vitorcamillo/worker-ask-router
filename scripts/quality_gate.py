@@ -650,7 +650,14 @@ _ENVOLTORIOS = {
 
 
 def _registrar(valor, trocas, *, cookie=False):
-    variantes = re.findall(r"=([^;&,\s]+)", valor)
+    campos = valor.split(";") if cookie else [valor]
+    variantes = [
+        parte for i, campo in enumerate(campos)
+        if not i or campo.partition("=")[0].strip().lower() not in {
+            "path", "domain", "expires", "max-age", "samesite", "priority",
+        }
+        for parte in re.findall(r"=([^;&,\s]+)", campo)
+    ]
     if _MASCARA not in valor:
         if valor:
             trocas.setdefault(valor, _MASCARA)
@@ -661,7 +668,10 @@ def _registrar(valor, trocas, *, cookie=False):
         ]
         # Cada palavra de uma senha com espaços pode reaparecer sozinha; em cookie, `Path` e `Secure` são atributos.
         if not cookie or ";" not in valor:
-            variantes += valor.split()
+            palavras = valor.split()
+            variantes += palavras
+            if not cookie and len(palavras) > 1:
+                variantes += re.split(r"[&;,\s]+", valor)
     for variante in variantes:
         if len(variante) >= 4 and _MASCARA not in variante:
             trocas.setdefault(variante, _MASCARA)
@@ -750,7 +760,7 @@ def _mascarar_texto(texto, trocas, saida=False, ambiguos=None):
         _registrar(valor, destino, cookie=cookie)
         if saida and grupos.get("aspas") and not (cookie and ";" in valor):
             for palavra in valor.split():
-                if len(palavra) >= 4 or (explicita and any(c.isalnum() for c in palavra)):
+                if len(palavra) >= 4 or explicita:
                     _registrar(palavra, destino)
         inicio = m.start("valor") - m.start()
         return m[0][:inicio] + _MASCARA + m[0][inicio + len(valor):]

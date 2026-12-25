@@ -533,11 +533,21 @@ def test_gate_palavra_de_resultado_em_credencial_some(tmp_path, canal, linha):
 
 
 @pytest.mark.parametrize("canal", ["stdout", "stderr"])
-@pytest.mark.parametrize("senha, trecho", [("!true!", "!true!"), ("alpha ok", "ok"), ("alpha 123", "123")])
+@pytest.mark.parametrize("senha, trecho", [
+    ("!true!", "!true!"), ("alpha ok", "ok"), ("alpha 123", "123"), ("alpha !!!", "!!!"),
+])
 def test_gate_senha_pontuada_ou_composta(tmp_path, canal, senha, trecho):
     texto = f"valor {trecho}"
     resultados = _gate_saidas(tmp_path, [texto, f'password="{senha}"', texto], canal)
     assert resultados[0][canal] == resultados[2][canal] == "valor [REDACTED]"
+
+
+@pytest.mark.parametrize("args, texto, esperado", [
+    (["--password", "alpha beta; gamma"], "beta", "[REDACTED]"),
+    (["--cookie", "sid=ZEBRA9999; Path=/admin; Secure"], "ZEBRA9999 /admin Secure", "[REDACTED] /admin Secure"),
+])
+def test_gate_delimitadores_e_atributos_de_cookie(tmp_path, args, texto, esperado):
+    assert _gate_saidas(tmp_path, [texto], "stdout", args)[0]["stdout"] == esperado
 
 
 @pytest.mark.parametrize("args, visivel", [
