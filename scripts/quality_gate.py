@@ -679,7 +679,7 @@ def _ocultar_argumento(arg, trocas):
     return _MASCARA if any(4 <= len(chave) < 8 and chave in resto for chave in trocas) else publico
 
 
-_RESULTADO = re.compile(r"(?i)\W*(?:pass(?:ed)?|fail(?:ed)?|errors?|skipped|ok|true|false|none|null|\d{1,5})\W*")
+_RESULTADO = re.compile(r"(?i)\s*(?:pass(?:ed)?|fail(?:ed)?|errors?|skipped|ok|true|false|none|null|\d{1,5})[.,;:)\]}]?\s*")
 
 
 def _coletar_segredos(texto, segredos):
@@ -741,7 +741,7 @@ def _mascarar_texto(texto, trocas, saida=False, ambiguos=None):
         _registrar(valor, destino)
         if saida and grupos.get("aspas"):
             for palavra in valor.split():
-                if len(palavra) >= 4:
+                if explicita or len(palavra) >= 4:
                     _registrar(palavra, destino)
         inicio = m.start("valor") - m.start()
         return m[0][:inicio] + _MASCARA + m[0][inicio + len(valor):]

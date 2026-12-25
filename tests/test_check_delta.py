@@ -530,3 +530,11 @@ def test_gate_resultado_de_teste_nao_vira_senha(tmp_path, canal, linha):
 def test_gate_palavra_de_resultado_em_credencial_some(tmp_path, canal, linha):
     resultados = _gate_saidas(tmp_path, ["valor true", linha, "valor true"], canal)
     assert resultados[0][canal] == resultados[2][canal] == "valor [REDACTED]"
+
+
+@pytest.mark.parametrize("canal", ["stdout", "stderr"])
+@pytest.mark.parametrize("senha, trecho", [("!true!", "!true!"), ("alpha ok", "ok"), ("alpha 123", "123")])
+def test_gate_senha_pontuada_ou_composta(tmp_path, canal, senha, trecho):
+    texto = f"valor {trecho}"
+    resultados = _gate_saidas(tmp_path, [texto, f'password="{senha}"', texto], canal)
+    assert resultados[0][canal] == resultados[2][canal] == "valor [REDACTED]"
