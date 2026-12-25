@@ -301,23 +301,39 @@ def _agora() -> str:
 _OPCAO_NUMERADA = re.compile(r"(?i)(?<![\w.+/-])[\w.+/-]*password[123](?=[:=]|$)")
 
 
+_ESPACO_NUMERADA = re.compile(r"(?i)(password[123])[ \t]*([:=])[ \t]*")
+# O valor pode ter aspas em qualquer ponto; sem a aspa final, vai até o fim da linha.
+_VALOR_NUMERADO = re.compile(
+    r"""(?i)password[123][:=]((?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])*(?:["'][^\n]*)?)""", re.S
+)
+_TRECHO_CITADO = re.compile(r""""(?:\\.|[^"\\])*"|'[^']*'""", re.S)
+# Na URL, inclusive & e ; podem fazer parte da senha.
+_PALAVRA_URL = re.compile(rf"""(?:{_TRECHO_CITADO.pattern}|\\.|[^\s"'\\])+""", re.S)
+
+
 def _url_ambigua(linha):
     """Em `://a:1&--password1=b@c` não se sabe onde a senha começa nem termina."""
+    linha = _ESPACO_NUMERADA.sub(r"\1\2", linha)
+    aspa = max(map(linha.rfind, ("'", '"', "\\ ")))
     for m in re.finditer(r"\S+", linha):
-        _, protocolo, url = m[0].partition("://")
-        opcao = next((n for n in _OPCAO_NUMERADA.finditer(url) if "--" in n[0]), None) if protocolo else None
-        if opcao and (opcao.end() < len(url) or re.match(r"[ \t]*[:=]", linha[m.end():])):
-            inicio = m.end() - len(url)
-            return "@" in linha[inicio:] or bool(re.search("[\"']", linha[inicio + opcao.end():]))
+        url = m[0].partition("://")[2]
+        fim = next((n.end() for n in _OPCAO_NUMERADA.finditer(url) if "--" in n[0] and n.end() < len(url)), None)
+        if fim is not None and ("@" in url or aspa > m.end() - len(url) + fim):
+            return True
     return False
 
 
 def _tem_url_ambigua(texto):
-    return "://" in texto and any(map(_url_ambigua, texto.splitlines()))
+    if "://" not in texto:
+        return False
+    # Uma quebra de linha entre aspas faz parte do valor.
+    texto = _TRECHO_CITADO.sub(lambda m: " ".join(m[0].splitlines()), texto)
+    return any(map(_url_ambigua, texto.splitlines()))
 
 
 def _registrar_url_ambigua(texto, trocas):
-    # Cada leitura possível é registrada: a senha pode reaparecer sozinha em outro argumento ou na saída.
+    # Cada leitura possível é registrada: a senha pode reaparecer sozinha em outro comando.
+    texto = _ESPACO_NUMERADA.sub(r"\1\2", texto)
     for url in dict.fromkeys(re.findall(r"""://([^\s'"]+)""", texto) + re.findall(r"://(\S+)", texto)):
         opcoes = [n for n in _OPCAO_NUMERADA.finditer(url) if "--" in n[0]]
         if not opcoes:
@@ -335,6 +351,23 @@ def _registrar_url_ambigua(texto, trocas):
                 _registrar(re.split(r"[&;,][\w.+/-]+[:=]", trecho, maxsplit=1)[0], trocas)
             if a or usuario or "@" in trecho:
                 for valor in filter(None, (trecho, trecho.partition("@")[0], trecho.rpartition("@")[0])):
+                    _registrar(valor, trocas)
+    valores = [m[1] for m in _VALOR_NUMERADO.finditer(texto)]
+    # As aspas de um valor podem engolir a opção seguinte: cada opção também é lida sozinha.
+    valores += [_VALOR_NUMERADO.match("password1=" + parte)[1] for parte in re.split("(?i)password[123][:=]", texto)[1:]]
+    for m in _PALAVRA_URL.finditer(texto):
+        # O shell concatena trechos citados, escapes e texto antes de separar as palavras.
+        if "://" not in m[0]:
+            continue
+        url = shlex.split(m[0])[0].partition("://")[2]
+        fim = next((n.end() for n in _OPCAO_NUMERADA.finditer(url) if "--" in n[0]), len(url))
+        valores.append(url[fim + 1:])
+    for bruto in valores:
+        # O shell junta trechos com aspas: PALA"VRA TE"STE vale PALAVRA TESTE.
+        inteiro = re.sub(r"""["'\\]""", "", bruto)
+        for palavra in (*bruto.split(), inteiro, *inteiro.split(), *re.split(r"""[\s"'\\]+""", bruto)):
+            for valor in (palavra, palavra.partition("@")[0], palavra.rpartition("@")[0]):
+                if len(valor) >= 4:
                     _registrar(valor, trocas)
 
 
@@ -918,7 +951,9 @@ def _mascarar_argv(argv, trocas):
 
 
 def _argv_publico(argv, trocas):
-    return [_ocultar(item, trocas) for item in _mascarar_argv(argv, trocas)]
+    publico = [_ocultar(item, trocas) for item in _mascarar_argv(argv, trocas)]
+    # A senha da URL ambígua pode se repetir em outro argumento: nenhum deles é seguro.
+    return [_MASCARA] if any(map(_tem_url_ambigua, argv)) else publico
 
 
 def _comandos_publicos(comandos, gerais, coleta=False):
@@ -939,21 +974,11 @@ def _comandos_publicos(comandos, gerais, coleta=False):
     return [publicar(item) for item in comandos]
 
 
-def _saidas_publicas(stdout, stderr, trocas):
-    """Saída com URL ambígua some inteira; a outra também, se repetir um segredo dela."""
-    segredos = {}
-    for saida in filter(_tem_url_ambigua, (stdout, stderr)):
-        _mascarar_texto(saida, segredos, saida=True)
-
-    def publicar(saida):
-        palavras = set(re.findall(r"\w+", saida)) if segredos else ()
-        if _tem_url_ambigua(saida) or any(
-            valor in (palavras if len(valor) < 8 and re.fullmatch(r"\w+", valor) else saida) for valor in segredos
-        ):
-            return _MASCARA
-        return _redigir(_ocultar(saida, trocas))
-
-    return {"stdout": publicar(stdout), "stderr": publicar(stderr)}
+def _saidas_publicas(argv, stdout, stderr, trocas):
+    """URL ambígua no comando ou em uma das saídas oculta o argv e as duas saídas."""
+    if argv == [_MASCARA] or any(map(_tem_url_ambigua, (stdout, stderr))):
+        return {"argv": [_MASCARA], "stdout": _MASCARA, "stderr": _MASCARA}
+    return {"stdout": _redigir(_ocultar(stdout, trocas)), "stderr": _redigir(_ocultar(stderr, trocas))}
 
 
 def _executar_comando(command: list[str], root: Path, timeout: float, trocas=None) -> dict[str, Any]:
@@ -1001,12 +1026,12 @@ def _executar_comando(command: list[str], root: Path, timeout: float, trocas=Non
             base.update(
                 returncode=None,
                 error=f"timeout após {timeout:.1f}s",
-                **_saidas_publicas(stdout or "", stderr or "", trocas),
+                **_saidas_publicas(base["argv"], stdout or "", stderr or "", trocas),
             )
         else:
             base.update(
                 returncode=processo.returncode,
-                **_saidas_publicas(stdout, stderr, trocas),
+                **_saidas_publicas(base["argv"], stdout, stderr, trocas),
             )
     if "error" in base:
         base["error"] = _ocultar(base["error"], trocas)
@@ -1053,6 +1078,8 @@ def executar_plano(
             check["reason"] = str(erro)
             continue
         check["command_results"] = resultados
+        # A saída com URL ambígua oculta também o argv, que precisa ser igual nos dois campos.
+        check["commands"] = [list(item["argv"]) for item in resultados]
         if any(item.get("returncode") != 0 for item in resultados):
             check["status"] = "FAIL"
             check["reason"] = "um ou mais comandos falharam; consulte command_results"

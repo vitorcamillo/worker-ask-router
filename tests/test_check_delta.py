@@ -178,6 +178,26 @@ def test_gate_url_ambigua_em_json_compacto():
     assert saida == gate._MASCARA
 
 
+@pytest.mark.parametrize("atribuicao", ["=", "= ", " = "])
+def test_gate_url_ambigua_oculta_argv_e_saidas(atribuicao):
+    gate = _quality_gate()
+    trocas = {}
+    url = f"https://u:abc;--password1{atribuicao}EXEMPLO123@host"
+    tudo = {"argv": [gate._MASCARA], "stdout": gate._MASCARA, "stderr": gate._MASCARA}
+    for argv in (["curl", url, "EXEMPLO123"], ["sh", "-c", f"curl {url}; echo EXEMPLO123"]):
+        publico = gate._argv_publico(argv, trocas)
+        assert gate._saidas_publicas(publico, "EXEMPLO123", "", trocas) == tudo
+    assert gate._saidas_publicas(["app"], url, "EXEMPLO123", {}) == tudo
+    assert gate._saidas_publicas(["app"], "EXEMPLO123", url, {}) == tudo
+    assert gate._argv_publico(["app", "EXEMPLO123"], trocas) == ["app", gate._MASCARA]
+
+
+def test_gate_email_separado_da_url_preserva_a_saida():
+    gate = _quality_gate()
+    saida = gate._saidas_publicas(["app"], "https://h/?--password1=abc contato a@b.com\n4 passed", "", {})
+    assert saida["stdout"] == f"https://h/?--password1={gate._MASCARA} contato a@b.com\n4 passed"
+
+
 def test_gate_curl_senha_codificada_na_saida():
     gate = _quality_gate()
     trocas = {}
