@@ -148,9 +148,9 @@ def test_gate_senha_numerada_com_token_adjacente(separador):
 def test_gate_url_com_senha_numerada_adjacente(separador):
     gate = _quality_gate()
     saida = gate._redigir(f"https://u:abc@host{separador}--password1=se@nha")
-    assert saida == f"https://u:{gate._MASCARA}"
+    assert saida == gate._MASCARA
     saida = gate._redigir(f"https://u:abc@host{separador}--password1=PRI@MEIRA{separador}--password2=SEGUNDA")
-    assert saida == f"https://u:{gate._MASCARA}"
+    assert saida == gate._MASCARA
 
 
 @pytest.mark.parametrize("aspa", ["'", '"'])
@@ -160,7 +160,7 @@ def test_gate_url_com_senha_numerada_adjacente(separador):
 def test_gate_url_com_aspa_interna(aspa, senha, atribuicao, sufixo):
     gate = _quality_gate()
     saida = gate._redigir(f"https://u:abc@host;--password1{atribuicao}{senha.format(aspa)}{sufixo}")
-    assert saida == f"https://u:{gate._MASCARA}"
+    assert saida == gate._MASCARA
 
 
 @pytest.mark.parametrize("senha", ["parte RESTO", r'parte\" meio RESTO'])
@@ -168,14 +168,14 @@ def test_gate_url_com_senha_entre_aspas_escapadas_em_json(senha):
     gate = _quality_gate()
     comando = f'https://u:abc@host;--password1="{senha}"'
     saida = gate._redigir(json.dumps({"cmd": comando, "status": "ok"}))
-    assert json.loads(saida) == {"cmd": "https://u:" + gate._MASCARA, "status": "ok"}
+    assert saida == gate._MASCARA
 
 
 def test_gate_url_ambigua_em_json_compacto():
-    # A sequência de aspas e vírgula também pode integrar a senha. Sacrifica o campo vizinho.
+    # A sequência de aspas e vírgula também pode integrar a senha: oculta a saída inteira.
     gate = _quality_gate()
     saida = gate._redigir('{"a":"https://u:abc@host;--password1=X1","status":"ok"}')
-    assert json.loads(saida) == {"a": "https://u:" + gate._MASCARA}
+    assert saida == gate._MASCARA
 
 
 def test_gate_curl_senha_codificada_na_saida():

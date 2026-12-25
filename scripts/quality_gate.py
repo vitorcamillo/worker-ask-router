@@ -298,51 +298,44 @@ def _agora() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _mascarar_url_ambigua(texto, trocas, aspas=False):
-    """Em `://a:1&--password1=b@c` não se sabe o que é porta, senha ou host: oculta tudo após `://a:`."""
-    def substituir(url):
-        nomes = re.finditer(r"(?i)(?<![\w.+/-])[\w.+/-]*password[123][ \t]*[:=][ \t]*", url)
-        opcoes = [(url.index("--", n.start()), n.end()) for n in nomes if "--" in n[0]]
-        if not opcoes or "@" not in url:
-            return "://" + url
-        valor_opcao = url[opcoes[0][1]:]
-        if "@" not in valor_opcao and not (aspas and re.search(r"""['"]""", valor_opcao)):
-            return "://" + url
-        usuario = re.match(r"[^:/@]*:", url[:opcoes[0][0]])
-        inicio = usuario.end() if usuario else 0
-        # '?' e '#' podem iniciar campos ou fazer parte da senha.
+_OPCAO_NUMERADA = re.compile(r"(?i)(?<![\w.+/-])[\w.+/-]*password[123](?=[:=]|$)")
+
+
+def _url_ambigua(linha):
+    """Em `://a:1&--password1=b@c` não se sabe onde a senha começa nem termina."""
+    for m in re.finditer(r"\S+", linha):
+        _, protocolo, url = m[0].partition("://")
+        opcao = next((n for n in _OPCAO_NUMERADA.finditer(url) if "--" in n[0]), None) if protocolo else None
+        if opcao and (opcao.end() < len(url) or re.match(r"[ \t]*[:=]", linha[m.end():])):
+            inicio = m.end() - len(url)
+            return "@" in linha[inicio:] or bool(re.search("[\"']", linha[inicio + opcao.end():]))
+    return False
+
+
+def _tem_url_ambigua(texto):
+    return "://" in texto and any(map(_url_ambigua, texto.splitlines()))
+
+
+def _registrar_url_ambigua(texto, trocas):
+    # Cada leitura possível é registrada: a senha pode reaparecer sozinha em outro argumento ou na saída.
+    for url in dict.fromkeys(re.findall(r"""://([^\s'"]+)""", texto) + re.findall(r"://(\S+)", texto)):
+        opcoes = [n for n in _OPCAO_NUMERADA.finditer(url) if "--" in n[0]]
+        if not opcoes:
+            continue
         for separadores in ("?#&;,", "&;,"):
             for nome, valor in re.findall(rf"[{separadores}]([\w.+/-]+)[:=]([^{separadores}]+)", url):
                 if _chave_sensivel(nome, valor):
                     _registrar(valor, trocas)
-        # Cada leitura possível é registrada: a senha pode reaparecer sozinha na saída.
-        for a, b in zip([inicio] + [fim for _, fim in opcoes], [ini for ini, _ in opcoes] + [len(url)]):
+        usuario = re.match(r"[^:/@]*:", url[:url.index("--", opcoes[0].start())])
+        inicio = usuario.end() if usuario else 0
+        fins = [n.end() + 1 for n in opcoes]
+        for a, b in zip([inicio] + fins, [url.index("--", n.start()) for n in opcoes] + [len(url)]):
             trecho = url[a:b].rstrip(";,&")
             if a > inicio:
                 _registrar(re.split(r"[&;,][\w.+/-]+[:=]", trecho, maxsplit=1)[0], trocas)
             if a or usuario or "@" in trecho:
                 for valor in filter(None, (trecho, trecho.partition("@")[0], trecho.rpartition("@")[0])):
                     _registrar(valor, trocas)
-        return "://" + url[:inicio] + _MASCARA
-
-    if not aspas:
-        return re.sub(r"""://([^\s'"]+)""", lambda m: substituir(m[1]), texto)
-
-    # Valor entre aspas logo após a opção vai até a aspa que fecha, mesmo com espaços.
-    # Em JSON, \" delimita o valor e \\\" representa uma aspa interna.
-    citado_json = r'\\"(?:\\{3}"|\\[^"\n]|[^"\\\n])*\\"'
-    citado = rf"""(?i:password)[123][ \t]*[:=][ \t]*(?:{citado_json}|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|'[^'\n]*')"""
-
-    def mascarar_trecho(m):
-        # A aspa pode integrar a senha: oculta até o espaço, menos a aspa e a pontuação que fecham o trecho.
-        url = m[1]
-        corpo = url.rstrip(")]},;")
-        fim = len(corpo) - 1 if corpo[-1:] in ("'", '"') else len(url)
-        fim = max([fim] + [v.end() for v in re.finditer(citado, url)])
-        return substituir(url[:fim]) + url[fim:]
-
-    espaco = r"(?<=(?i:password)[123])[ \t]*[:=][ \t]*(?=\S)"
-    return re.sub(rf"://((?:{citado}|{espaco}|\S)+)", mascarar_trecho, texto)
 
 
 # Em opções numeradas, //, &, ; e vírgula podem fazer parte da senha; o campo vizinho é preservado.
@@ -353,14 +346,9 @@ _SENHA_NUMERADA = re.compile(
 
 
 def _redigir(texto: str, limite: int = 2000) -> str:
-    # Antes da opção numerada, que consumiria o @host; ela se repete no fim, para o que sobrar.
-    amplo = _mascarar_url_ambigua(texto, {}, aspas=True)
-    if amplo != _mascarar_url_ambigua(texto, {}):
-        # A URL engoliu strings vizinhas: o que sobrar das credenciais delas também é oculto.
-        trocas = {}
-        _mascarar_texto(texto, trocas, saida=True)
-        amplo = _ocultar(amplo, trocas)
-    texto = amplo
+    # A senha pode começar antes da URL e seguir depois dela: nenhum trecho dessa saída é seguro.
+    if _tem_url_ambigua(texto):
+        return _MASCARA
     texto = _SENHA_NUMERADA.sub(r"\1[REDACTED]", texto)
     texto = re.sub(r"""(://[^:/@\s'"]*:)[^/\s'"]+@""", r"\1[REDACTED]@", texto)
     texto = _mascarar_texto(texto, {}, saida=True)
@@ -646,6 +634,9 @@ _PASS_TESTE = re.compile(r"(?:[ \t]*--- )?PASS:[ \t]+")
 
 
 def _mascarar_texto(texto, trocas, saida=False):
+    if _tem_url_ambigua(texto):
+        _registrar_url_ambigua(texto, trocas)
+
     def substituir(m):
         valor = m["valor"]
         grupos = m.groupdict()
@@ -685,58 +676,31 @@ def _mascarar_texto(texto, trocas, saida=False):
         r"\b(?P<valor>(?:(?:sk[_-]|gh[pousr]_|github_pat_|glpat-)[\w-]{12,}|(?:xox[bpars]|xapp|AKIA|ASIA)[\w-]{10,}))",
     )
 
-    def ler(texto, aspas):
-        texto = _SENHA_NUMERADA.sub(numerada, _mascarar_url_ambigua(texto, trocas, aspas))
-        for padrao in padroes:
-            texto = re.sub(padrao, substituir, texto)
-        return texto
-
-    # A aspa pode separar strings ou ser parte da senha. A primeira leitura só registra as vizinhas.
-    if "://" in texto and re.search("[\"']", texto):
-        ler(texto, aspas=False)
-    return ler(texto, aspas=True)
+    texto = _SENHA_NUMERADA.sub(numerada, texto)
+    for padrao in padroes:
+        texto = re.sub(padrao, substituir, texto)
+    return texto
 
 
 _PALAVRA = re.compile(r"""[;&|()<>\n`]|(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s;&|()<>`"'\\])+|["'\\]""")
 
 
-def _mascarar_shell(texto, trocas, aspas=True):
+def _mascarar_shell(texto, trocas):
     partes, grupo = [], []
 
     def fechar():
         valores = [valor for _, valor in grupo]
         for (indice, valor), novo in zip(grupo, _mascarar_argv(valores, trocas)):
             if valor != novo:
-                if not aspas:
-                    # A leitura ampla ainda contém as aspas e escapes do argumento original.
-                    trocas.setdefault(partes[indice], novo)
                 partes[indice] = shlex.quote(novo) if " " in novo else novo
         grupo.clear()
 
     # Registra antes de separar: sem as aspas, strings vizinhas virariam um valor só.
+    ambigua = _tem_url_ambigua(texto)
     if "://" in texto or re.search("[\"']", texto):
         _mascarar_texto(texto, trocas)
-        if aspas and _mascarar_url_ambigua(texto, {}, aspas=True) != _mascarar_url_ambigua(texto, {}):
-            # A aspa pode fechar a URL ou ser parte da senha: registra antes as credenciais do comando seguinte.
-            _mascarar_shell(texto, trocas, aspas=False)
-            # Uma aspa interna pode ter unido o comando seguinte à URL na leitura anterior.
-            for comando in re.split(r"""['"](?:/[^\s;&|@'"]*)?[;&|]+""", texto)[1:]:
-                _mascarar_shell(comando, trocas, aspas=False)
-            # Se o que vem após a aspa confirma que ela fecha a URL, o comando seguinte continua legível.
-            inicio_url = r"""(?:[^\s'":]+:[ \t]*)?[^\s'":]*://"""
-            texto = re.sub(
-                rf"""('{inicio_url}[^']*'|"{inicio_url}(?:\\.|[^"\\])*")"""
-                r"""(?=$|[\s;&|()<>"'`]|/[^\s;&|@'"]*(?:$|[\s;&|]))""",
-                lambda m: _mascarar_url_ambigua(m[0], trocas, aspas=True), texto,
-            )
-            amplo = _mascarar_url_ambigua(texto, trocas, aspas=True)
-            if amplo != _mascarar_url_ambigua(texto, {}):
-                texto = _ocultar(amplo, trocas)
         # O & da URL com opção numerada não separa comandos; separada, ela mostraria parte da senha.
-        texto = re.sub(
-            r"""://[^\s'"]+""", lambda m: _SENHA_NUMERADA.sub(r"\1[REDACTED]", m[0]),
-            _mascarar_url_ambigua(texto, trocas, aspas=aspas),
-        )
+        texto = re.sub(r"""://[^\s'"]+""", lambda m: _SENHA_NUMERADA.sub(r"\1[REDACTED]", m[0]), texto)
     fim = 0
     for m in _PALAVRA.finditer(texto):
         partes.extend((texto[fim:m.start()], m[0]))
@@ -750,7 +714,9 @@ def _mascarar_shell(texto, trocas, aspas=True):
                 valor = m[0]
             grupo.append((len(partes) - 1, valor))
     fechar()
-    return _mascarar_texto("".join(partes) + texto[fim:], trocas)
+    texto = _mascarar_texto("".join(partes) + texto[fim:], trocas)
+    # A aspa pode fechar a URL ou ser parte da senha: as credenciais já foram registradas, oculta tudo.
+    return _MASCARA if ambigua else texto
 
 
 def _mascarar_livre(arg, trocas):
@@ -761,8 +727,6 @@ def _mascarar_livre(arg, trocas):
             break
         inicio = m.end()
         if _chave_sensivel(nome, arg[inicio:]):
-            if "://" in nome:
-                _mascarar_url_ambigua(arg, trocas)
             _registrar(arg[inicio:], trocas)
             return arg[:inicio] + _MASCARA
     if re.search(r"\s", arg):
@@ -944,6 +908,9 @@ def _mascarar_argv(argv, trocas):
             novo = arg[:2] + _usuario(arg[2:], trocas, programa)
         else:
             novo = _mascarar_livre(arg, trocas)
+        if _tem_url_ambigua(arg):
+            _mascarar_texto(arg, trocas)
+            novo = _MASCARA
         if arg and novo != arg:
             trocas.setdefault(arg, novo)
         saida.append(novo)
@@ -970,6 +937,23 @@ def _comandos_publicos(comandos, gerais, coleta=False):
     if _argv(comandos) or not isinstance(comandos, list):
         return publicar(comandos)
     return [publicar(item) for item in comandos]
+
+
+def _saidas_publicas(stdout, stderr, trocas):
+    """Saída com URL ambígua some inteira; a outra também, se repetir um segredo dela."""
+    segredos = {}
+    for saida in filter(_tem_url_ambigua, (stdout, stderr)):
+        _mascarar_texto(saida, segredos, saida=True)
+
+    def publicar(saida):
+        palavras = set(re.findall(r"\w+", saida)) if segredos else ()
+        if _tem_url_ambigua(saida) or any(
+            valor in (palavras if len(valor) < 8 and re.fullmatch(r"\w+", valor) else saida) for valor in segredos
+        ):
+            return _MASCARA
+        return _redigir(_ocultar(saida, trocas))
+
+    return {"stdout": publicar(stdout), "stderr": publicar(stderr)}
 
 
 def _executar_comando(command: list[str], root: Path, timeout: float, trocas=None) -> dict[str, Any]:
@@ -1017,14 +1001,12 @@ def _executar_comando(command: list[str], root: Path, timeout: float, trocas=Non
             base.update(
                 returncode=None,
                 error=f"timeout após {timeout:.1f}s",
-                stdout=_redigir(_ocultar(stdout or "", trocas)),
-                stderr=_redigir(_ocultar(stderr or "", trocas)),
+                **_saidas_publicas(stdout or "", stderr or "", trocas),
             )
         else:
             base.update(
                 returncode=processo.returncode,
-                stdout=_redigir(_ocultar(stdout, trocas)),
-                stderr=_redigir(_ocultar(stderr, trocas)),
+                **_saidas_publicas(stdout, stderr, trocas),
             )
     if "error" in base:
         base["error"] = _ocultar(base["error"], trocas)
